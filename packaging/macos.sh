@@ -7,10 +7,11 @@ cd "$(dirname "$0")/.."
 version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
 arch=${1:-$(uname -m)}
 # libmpv and all it needs, as the IINA player ships them: Homebrew has none for Intel any more. IINA keeps only
-# the newest. When it has newer ones the sum is another: try the app with them, then put the new sum here.
+# the newest, under the same address, so they come out of our own 0.1.6, which stays as it is. The sums are its
+# disk images'.
 case "$arch" in
-    arm64) target=aarch64-apple-darwin sum=b7b76c4ad98cb57d232abb6c1abd4eb4bc6334b0ef9d85bceeb695e0b57971ce ;;
-    x86_64) target=x86_64-apple-darwin sum=b36e1396d8a1a5e9a2d39caae846467cb944e8f302e3f4e042d6290fa6a1ea0d ;;
+    arm64) target=aarch64-apple-darwin sum=a40215aaaf9be1b8e6c0c073a71af4a6dd2d8a0823a9a0f3119fc924e0978fbc ;;
+    x86_64) target=x86_64-apple-darwin sum=9369753075bb37486bb6bb053af1fadc1e4bc56bbcec0b39256db9c0085a4efb ;;
     *) echo "no such Mac: $arch" >&2; exit 1 ;;
 esac
 # What those libraries are made for.
@@ -21,16 +22,14 @@ app=$dist/image/MeeTube.app/Contents
 rm -rf "$dist/image" "$dist/icon.iconset" "$dist/$name".*
 mkdir -p "$app/MacOS" "$app/Frameworks" "$app/Resources"
 
-libs=https://iina.io/dylibs/$arch
-curl -fsS --retry 5 "$libs/filelist.txt" | tr -d '\r' | grep -E '^lib[A-Za-z0-9_.-]+\.dylib$' | sed "s|^|$libs/|" |
-    (cd "$app/Frameworks" && xargs curl -fsS --retry 5 --remote-name-all)
-got=$(cd "$app/Frameworks" && ls | LC_ALL=C sort | xargs cat | shasum -a 256 | cut -d' ' -f1)
-if [ "$got" != "$sum" ]; then
-    echo "IINA's libraries for $arch are not the ones tried: $got" >&2
-    exit 1
-fi
-# They look for each other beside this one.
-install_name_tool -add_rpath @loader_path/ "$app/Frameworks/libmpv.2.dylib"
+# Not in dist: what is there goes onto the release.
+libs=target/libs-$arch
+mkdir -p "$libs"
+curl -fsSL --retry 5 -o "$libs.dmg" "https://github.com/yashoncode/meetube-desktop/releases/download/v0.1.6/MeeTube-0.1.6-macos-$arch.dmg"
+echo "$sum  $libs.dmg" | shasum -a 256 -c -
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$libs" "$libs.dmg"
+cp "$libs/MeeTube.app/Contents/Frameworks/"*.dylib "$app/Frameworks/"
+hdiutil detach "$libs" || hdiutil detach -force "$libs"
 
 rustup target add "$target"
 cargo build --release --locked --target "$target"
