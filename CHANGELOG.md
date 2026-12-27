@@ -8,9 +8,31 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
+| [**0.2.0** Beta](#020-beta) | 2026-12-27 | MeeTune: YouTube Music on your computer |
 | [**0.1.7** Beta](#017-beta) | 2026-12-23 | Video plays on PCs without Vulkan |
 | [**0.1.6** Beta](#016-beta) | 2026-12-23 | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
+
+## 0.2.0 Beta
+
+> **Hello, MeeTune**<br>
+> 📅 2026-12-27
+
+### ✨ Highlights
+
+- **MeeTune:** YouTube Music in the same window, one press away in the sidebar. It has its own Home, Explore, search and library, and a radio that keeps going when the queue ends.
+- **Lyrics in time:** the line being sung lights up. Pick from five animations and five fonts, and set the size and the alignment.
+- **Your player, your look:** four player styles, four covers with a spinning vinyl among them, and three seek bars, in Settings, MeeTune.
+- **Music while you browse:** back in MeeTube, the song goes on in a small pill you can drag where you want it.
+- **Colours from the cover:** the window takes the colours of the song, and lights up in those of any cover you point at.
+
+### 🔧 Changed
+
+- **All in your language:** the last English texts, error messages too, are now translated in every language MeeTube has, and what YouTube sends comes in the same one.
+
+### 🐛 Fixes
+
+- **Empty Home after a break:** when MeeTube had been closed for hours, Home could open as if you were signed out. It now waits for your sign-in to be renewed.
 
 ## 0.1.7 Beta
 

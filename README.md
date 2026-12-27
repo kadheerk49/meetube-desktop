@@ -29,8 +29,8 @@
 | Windows 10 or 11, 64 bit | `MeeTube-…-windows-x64-setup.exe` |
 | The same, without installing | `MeeTube-…-windows-x64.zip` |
 | Linux, 64 bit (x86_64) | `MeeTube-…-linux-x86_64.tar.gz` |
-| Mac with Apple silicon (M1 or later), macOS 15 or later | `MeeTube-…-macos15-arm64.dmg` |
-| Mac with Intel | In the next beta |
+| Mac with Apple silicon (M1 or later), macOS 12 or later | `MeeTube-…-macos-arm64.dmg` |
+| Mac with Intel, macOS 12 or later | `MeeTube-…-macos-x86_64.dmg` |
 
 This is a beta. Linux and macOS are little tried, and **signing in works only on Windows for now.**
 
@@ -169,7 +169,7 @@ The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from
 
 `MEETUBE_DATA=<file>` keeps the settings and history in another file, to try things out.
 
-To release, set the version in `Cargo.toml`, add its part to the top of [CHANGELOG.md](CHANGELOG.md) (`## 0.1.6 Beta`), which becomes the title and notes of the release, and push the tag `v<version>`. GitHub then builds for Windows, Linux and macOS, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and offered by the app; after it a draft. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
+To release, set the version in `Cargo.toml`, add its part to the top of [CHANGELOG.md](CHANGELOG.md) (`## 0.1.6 Beta`), which becomes the title and notes of the release, and push the tag `v<version>`. GitHub then builds for Windows and Linux, each in a workflow of its own, and puts the downloads on the release: a beta before 1.0, out at once and offered by the app; after it a draft. The Mac's are built on Codemagic (`codemagic.yaml`), started by hand on `main` once the version is pushed, and added to the release after. A build can also be started by hand, or made here with `packaging/windows.ps1 -Installer`, `packaging/linux.sh` or `packaging/macos.sh`. Once a draft is published, the app offers the new version to everyone who has an older one.
 
 What comes next is in [PLAN.md](PLAN.md).
 
