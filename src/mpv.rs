@@ -211,10 +211,20 @@ fn cut(from: Option<f64>, pos: f64, dur: f64, eof: bool) -> Option<f64> {
     from.filter(|f| pos + 30.0 < *f).or((eof && dur - pos > 5.0).then_some(pos))
 }
 
+/// libmpv, loaded once.
+fn api() -> Result<&'static Api, String> {
+    API.get_or_init(|| Api::load().map_err(|e| crate::trf!("The video player, {}, didn't load. It, or a file it needs, is missing. ({})", LIB[LIB.len() - 1], e))).as_ref().map_err(Clone::clone)
+}
+
+/// Loads libmpv off the UI thread: a quarter of a second from a cold disk, which would show.
+pub fn load() {
+    std::thread::spawn(api);
+}
+
 impl Player {
     /// Needs the window's GL context current (it is, during `App::ui`).
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
-        let api = API.get_or_init(|| Api::load().map_err(|e| crate::trf!("The video player, {}, didn't load. It, or a file it needs, is missing. ({})", LIB[LIB.len() - 1], e))).as_ref().map_err(Clone::clone)?;
+        let api = api()?;
         // SAFETY: the calls follow client.h and render.h: options before initialize, the render
         // context created on the thread whose GL context is current, freed before the handle.
         unsafe {
@@ -314,7 +324,10 @@ impl Player {
         if !audio.is_empty() {
             self.command(&["change-list", "audio-files", "append", audio]);
         }
-        self.command(&["loadfile", video, "replace", "-1", &format!("start={at:.2},hr-seek={}", if exact { "default" } else { "no" })]);
+        // Not as `loadfile`'s options: mpv 0.38 moved them behind another argument.
+        self.set("start", &format!("{at:.2}"));
+        self.set("hr-seek", if exact { "default" } else { "no" });
+        self.command(&["loadfile", video, "replace"]);
     }
 
     pub fn stop(&mut self) {
@@ -552,7 +565,7 @@ pub fn to_mp3(title: &str, kbps: u32, from: &std::path::Path, to: &std::path::Pa
 
 /// Plays `from` to its end in a player of its own, set up with `options`.
 fn run(options: &[(&str, &str)], from: &std::path::Path) -> Result<(), String> {
-    let api = API.get_or_init(|| Api::load().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
+    let api = api()?;
     // SAFETY: as in `Player::new`: options, then initialize, then commands, on a handle of its own.
     unsafe {
         let mpv = (api.create)();

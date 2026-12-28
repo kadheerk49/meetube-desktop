@@ -14,6 +14,10 @@ if (parent !== window) {
         if (['f', 't', 'Escape'].includes(e.key) && !e.ctrlKey && !e.altKey) {
             e.stopImmediatePropagation();
             parent.postMessage(e.key, '*');
+        } else if (e.key === 'ArrowLeft' && e.altKey) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            parent.postMessage('back', '*');
         }
     }, true);
 }";
@@ -96,6 +100,7 @@ impl App {
             match s.as_str() {
                 "ended" if self.settings.autoplay || !self.queue.is_empty() => self.next_video(),
                 "f" => self.set_fullscreen(!self.fullscreen),
+                "back" => self.back(),
                 "Escape" if self.fullscreen => self.set_fullscreen(false),
                 "t" => self.settings.cinema = !self.settings.cinema,
                 _ => {}

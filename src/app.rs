@@ -340,6 +340,7 @@ impl App {
         let saved: Vec<Video> = get("saved").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let settings: Settings = get("settings").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         crate::lang::speak(&settings.language);
+        mpv::load();
         let recent: Vec<String> = get("recent").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         tokio::spawn({
             let yt = yt.clone();
@@ -1003,6 +1004,10 @@ impl App {
         if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) {
             self.back();
         }
+        // As in a browser, from a text field too; on a Mac it moves by a word there.
+        if !(cfg!(target_os = "macos") && ctx.egui_wants_keyboard_input()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::ArrowLeft)) {
+            self.back();
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1410,8 +1415,10 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.tune_switch(&ctx);
         self.tune_player(&ctx);
-        // mpv starts with the first video looked at, held, or opened.
-        let wants_player = self.hover.is_some() || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings(_));
+        // mpv starts with the first video looked at, held, or opened. Not while a page scrolls under
+        // the pointer: it would stand still for that long.
+        let scrolling = ctx.input(|i| i.is_scrolling());
+        let wants_player = self.hover.is_some() && !scrolling || self.upcoming.is_some() || matches!(self.page(), Page::Watch(_) | Page::Shorts | Page::Short(_) | Page::Settings(_));
         if self.player.is_none() && wants_player {
             self.player = Some(mpv::Player::new(&ctx));
             self.apply_audio();
@@ -1423,7 +1430,7 @@ impl eframe::App for App {
         }
         // Once the first Short plays, so it isn't held up.
         if self.spare.is_none()
-            && (self.previewed().is_some() || matches!(self.page(), Page::Short(_)) && self.now.as_ref().is_some_and(|n| n.took.is_some()))
+            && (self.previewed().is_some() && !scrolling || matches!(self.page(), Page::Short(_)) && self.now.as_ref().is_some_and(|n| n.took.is_some()))
             && let (Some(Ok(_)), Some(gl), Ok(mut p)) = (&self.player, &self.gl, mpv::Player::new(&ctx))
         {
             p.attach(gl, frame);

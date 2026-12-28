@@ -28,7 +28,7 @@ pub(super) struct Normal {
     maximized: bool,
 }
 
-const KEYS: [(&str, &str); 18] = [
+const KEYS: [(&str, &str); 19] = [
     ("K or Space", "Play, pause"),
     ("← →", "Back, on 5 seconds"),
     ("J L", "Back, on 10 seconds"),
@@ -46,6 +46,7 @@ const KEYS: [(&str, &str); 18] = [
     ("Shift+N", "Next video"),
     ("Shift+P", "Previous video"),
     ("Enter Esc", "Up next: play it now, cancel"),
+    ("Alt+←", "Back"),
     ("?", "This list"),
 ];
 
@@ -281,7 +282,8 @@ impl App {
 }
 
 /// The wheel's notches, run off as a browser does: 100 points each, easing in and out over a fifth
-/// of a second. egui's own way is 40 of them at a jerk.
+/// of a second. egui's own way is 40 of them at a jerk. A touchpad's moves go through it too, and on
+/// Linux they run off when the fingers lift: Windows and macOS send that themselves.
 #[derive(Default)]
 pub(super) struct Glide {
     left: egui::Vec2,
@@ -298,22 +300,51 @@ impl Glide {
         const NOTCH: f32 = 100.0;
         const WHEEL: f32 = 18.0;
         const TOUCHPAD: f32 = 45.0;
+        // Of a swipe that runs off: a lower one goes further.
+        const LIFTED: f32 = 6.0;
+        const LINUX: bool = cfg!(target_os = "linux");
         let still = self.left == egui::Vec2::ZERO;
+        let (mut moved, mut rested, mut ended) = (false, false, false);
         input.events.retain(|e| {
-            let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, modifiers, .. } = e else { return true };
-            if modifiers.ctrl || modifiers.command {
-                return true;
+            let (unit, delta, phase) = match e {
+                egui::Event::MouseWheel { unit, delta, phase, modifiers, .. } if !modifiers.ctrl && !modifiers.command && (*unit == egui::MouseWheelUnit::Line || LINUX) => {
+                    self.modifiers = *modifiers;
+                    (*unit, *delta, *phase)
+                }
+                // A press catches what runs off.
+                egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { pressed: true, .. } if self.pull == LIFTED => {
+                    (self.left, self.speed) = Default::default();
+                    return true;
+                }
+                _ => return true,
+            };
+            ended |= matches!(phase, egui::TouchPhase::End | egui::TouchPhase::Cancel);
+            if delta == egui::Vec2::ZERO {
+                // How X11 tells that the fingers lifted, unless it is the axis they don't move along.
+                rested = true;
+                return false;
             }
-            self.modifiers = *modifiers;
-            // Windows gives a touchpad's moves as bits of a notch, and fewer of them than there are frames.
-            self.pull = if delta.length() < 0.99 { TOUCHPAD } else { WHEEL };
+            moved = true;
+            if self.pull == LIFTED {
+                // Down again: what ran off gives way, at the speed it had.
+                self.left = self.speed * 2.0 / TOUCHPAD;
+            }
+            // Windows and X11 give a touchpad's moves as bits of a notch, and fewer of them than there are
+            // frames. Within a swipe some are a whole one or more: it stays a touchpad's.
+            let bits = (delta - delta.round()).abs().max_elem() > 0.01;
+            let swiping = self.left != egui::Vec2::ZERO && self.pull != WHEEL;
+            self.pull = if unit == egui::MouseWheelUnit::Point || bits || swiping { TOUCHPAD } else { WHEEL };
             // Turned back: at once.
-            if self.left.dot(*delta) < 0.0 {
+            if self.left.dot(delta) < 0.0 {
                 (self.left, self.speed) = Default::default();
             }
-            self.left += *delta * NOTCH;
+            self.left += if unit == egui::MouseWheelUnit::Point { delta } else { delta * NOTCH };
             false
         });
+        // The spring goes on from this speed without a jump, and slows down from there.
+        if LINUX && (ended || rested && !moved) && self.pull == TOUCHPAD && self.speed.length() > 50.0 {
+            (self.pull, self.left) = (LIFTED, self.speed * 2.0 / LIFTED);
+        }
         let now = input.time.unwrap_or(self.at + input.predicted_dt as f64);
         // Whole frames of the screen: the clock wavers around them, and that would show.
         let frame = input.predicted_dt;
@@ -372,6 +403,94 @@ mod tests {
         assert!(ways[20..].iter().all(|w| (-6.0..=-4.0).contains(w)), "{ways:?}");
         let rest: Vec<f32> = (0..40).map(|_| frame(0.0).0).collect();
         assert!((ways.iter().chain(&rest).sum::<f32>() + 300.0).abs() < 0.6, "{rest:?}");
+    }
+
+    /// A frame of 1/144 s with these moves of a touchpad in it. How far it goes, and whether there is more.
+    fn swipe(g: &mut Glide, t: &mut f64, unit: egui::MouseWheelUnit, moves: &[(f32, egui::TouchPhase)], also: &[egui::Event]) -> (f32, bool) {
+        *t += 1.0 / 144.0;
+        let mut events = also.to_vec();
+        events.extend(moves.iter().map(|&(y, phase)| egui::Event::MouseWheel { unit, delta: vec2(0.0, y), phase, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }));
+        let mut input = egui::RawInput { time: Some(*t), predicted_dt: 1.0 / 144.0, events, ..Default::default() };
+        let more = g.step(&mut input);
+        (input.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum(), more)
+    }
+
+    #[test]
+    fn a_fast_swipe_doesnt_lurch() {
+        use egui::{MouseWheelUnit::Line, TouchPhase::Move};
+        let (mut g, mut t) = (Glide::default(), 0.0);
+        // Its moves come every other frame, now a bit less than a notch, now a bit more.
+        let ways: Vec<f32> = (0..80).map(|i| if i % 2 == 0 { swipe(&mut g, &mut t, Line, &[([-0.9, -1.1][i / 2 % 2], Move)], &[]).0 } else { swipe(&mut g, &mut t, Line, &[], &[]).0 }).collect();
+        assert!(ways[24..].windows(2).all(|w| (w[0] - w[1]).abs() < 2.0), "{ways:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_runs_off_when_the_fingers_lift() {
+        use egui::{MouseWheelUnit::{Line, Point}, TouchPhase::{End, Move, Start}};
+        // Wayland tells of the fingers in points, X11 in bits of a notch that end with a zero.
+        for (unit, by, lift) in [(Point, -8.0, (0.0, End)), (Line, -0.08, (-0.0, Move))] {
+            let (mut g, mut t) = (Glide::default(), 0.0);
+            let mut ways: Vec<f32> = (0..40).map(|i| swipe(&mut g, &mut t, unit, &[(by, if i == 0 { Start } else { Move })], &[]).0).collect();
+            assert!(ways[20..].iter().all(|w| (w + 8.0).abs() < 0.5), "{ways:?}");
+            // An axis that rests while the other moves is no lift.
+            if unit == Line {
+                assert!((swipe(&mut g, &mut t, unit, &[(by, Move), lift], &[]).0 + 8.0).abs() < 0.5 && g.pull > 40.0);
+            }
+            ways = vec![swipe(&mut g, &mut t, unit, &[lift], &[]).0];
+            while ways.len() < 400 {
+                let (way, more) = swipe(&mut g, &mut t, unit, &[], &[]);
+                ways.push(way);
+                if !more {
+                    break;
+                }
+            }
+            // On from the speed it had, ever slower, to a stop within two seconds.
+            assert!((ways[0] + 8.0).abs() < 0.5 && ways.len() < 288 && ways[..ways.len() - 1].windows(2).all(|w| w[1] >= w[0] - 0.01), "{ways:?}");
+            assert!((300.0..460.0).contains(&-ways.iter().sum::<f32>()), "{}", ways.iter().sum::<f32>());
+
+            // Caught by a press; and fingers that rested first leave it where it is.
+            for _ in 0..40 {
+                swipe(&mut g, &mut t, unit, &[(by, Move)], &[]);
+            }
+            assert!(swipe(&mut g, &mut t, unit, &[lift], &[]).1);
+            let press = egui::Event::PointerButton { pos: egui::Pos2::ZERO, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+            assert_eq!(swipe(&mut g, &mut t, unit, &[], &[press]), (0.0, false));
+            for _ in 0..40 {
+                swipe(&mut g, &mut t, unit, &[(by, Move)], &[]);
+            }
+            for _ in 0..40 {
+                swipe(&mut g, &mut t, unit, &[], &[]);
+            }
+            assert_eq!(swipe(&mut g, &mut t, unit, &[lift], &[]), (0.0, false));
+        }
+    }
+
+    #[test]
+    fn alt_and_left_go_back_even_while_typing() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let mut left = |modifiers: egui::Modifiers, typing: bool| {
+            app.pages = vec![Page::Home, Page::Shorts];
+            let mut text = "two words".to_owned();
+            for pressed in [true, false] {
+                let events = vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key: Key::ArrowLeft, physical_key: None, pressed, repeat: false, modifiers }];
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    app.keys(ui.ctx());
+                    let field = ui.text_edit_singleline(&mut text);
+                    if typing { field.request_focus() } else { field.surrender_focus() }
+                })
+                .textures_delta
+                .clear();
+            }
+            app.pages.len()
+        };
+        assert_eq!(left(egui::Modifiers::NONE, false), 2);
+        assert_eq!(left(egui::Modifiers::ALT, false), 1);
+        left(egui::Modifiers::NONE, true);
+        assert_eq!(left(egui::Modifiers::ALT, true), if cfg!(target_os = "macos") { 2 } else { 1 });
     }
 
     #[test]
