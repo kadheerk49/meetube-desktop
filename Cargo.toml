@@ -8,6 +8,9 @@ authors = ["Yashwanth"]
 repository = "https://github.com/yashoncode/meetube-desktop"
 description = "MeeTube for the desktop: a native YouTube client"
 
+[workspace]
+members = ["linux-signin"]
+
 [[bin]]
 name = "meetube"
 path = "src/main.rs"

@@ -32,7 +32,7 @@
 | Mac with Apple silicon (M1 or later), macOS 12 or later | `MeeTube-…-macos-arm64.dmg` |
 | Mac with Intel, macOS 12 or later | `MeeTube-…-macos-x86_64.dmg` |
 
-This is a beta. Linux and macOS are little tried, and **signing in works only on Windows for now.**
+This is a beta. Linux and macOS are little tried, and **signing in doesn't work on macOS yet.**
 
 <details>
 <summary><b>How to install it</b></summary>
@@ -49,6 +49,7 @@ This is a beta. Linux and macOS are little tried, and **signing in works only on
 
 - Unpack the `tar.gz` and run `meetube`.
 - It needs the system's libmpv: `libmpv2` on Debian and Ubuntu.
+- Signing in needs WebKitGTK 4.1, which many systems have: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch. Keep `meetube-signin` next to `meetube`.
 - Other scripts, like Malayalam or Japanese, are drawn with your system's fonts. If you see boxes, install the Noto fonts: `fonts-noto-core` and `fonts-noto-cjk` on Debian and Ubuntu.
 
 **macOS**
@@ -120,7 +121,7 @@ The app offers each new version, betas too. They are also on the releases page a
 | I, P | Mini player, picture in picture |
 | / | Search |
 | ? | This list |
-| Mouse back button | Back |
+| Alt+Left, mouse back button | Back |
 
 </details>
 
@@ -130,7 +131,7 @@ The app offers each new version, betas too. They are also on the releases page a
 
 There is no telemetry and no MeeTube server.
 
-Sign in opens Google's own page in a separate window. The app never sees your password. It keeps the YouTube session, encrypted by Windows for your user, and that window's browser, as Google lets only the browser that signed in renew the session. The app opens youtube.com in it now and then, unseen. Signing out removes both.
+Sign in opens Google's own page in a separate window. The app never sees your password. It keeps the YouTube session, encrypted by Windows for your user (on Linux in files that only your user can read), and that window's browser, as Google lets only the browser that signed in renew the session. The app opens youtube.com in it now and then, unseen. Signing out removes both.
 
 **On your computer**, in `%APPDATA%\meetube\data` (Linux: `~/.local/share/meetube`, macOS: `~/Library/Application Support/meetube`):
 
@@ -164,6 +165,8 @@ cd meetube-desktop
 cargo test
 cargo run -r
 ```
+
+On Linux, install `libwebkit2gtk-4.1-dev` first and use `cargo build -r --workspace`, which makes the sign-in window too.
 
 The player needs `libmpv-2.dll` next to `meetube.exe` (Linux: `libmpv.so.2` from the system), and that needs `vulkan-1.dll`, from the graphics driver or next to it. On Windows, `packaging/windows.ps1` gets pinned ones, builds everything and puts the zip in `target/dist`, with the installer too if Inno Setup 6 is there.
 

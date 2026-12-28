@@ -39,11 +39,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - name: Every script has a font
+      - name: What the sign-in window is built with
         run: |
           sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libwebkit2gtk-4.1-dev
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Every script has a font
+        run: |
           sudo apt-get install -yq --no-install-recommends fontconfig fonts-noto-core fonts-noto-cjk
           cargo test --locked the_systems_fonts -- --ignored
       - run: bash packaging/linux.sh

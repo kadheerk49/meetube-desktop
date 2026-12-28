@@ -3,7 +3,7 @@
 use super::*;
 
 /// Where there is a sign-in window.
-pub(super) const CAN_SIGN_IN: bool = cfg!(windows);
+pub(super) const CAN_SIGN_IN: bool = cfg!(any(windows, target_os = "linux"));
 
 /// The account's own lists, as the rail has them: the icon, the same filled, the page's name, and what
 /// YouTube calls it.
@@ -22,7 +22,7 @@ impl App {
 
     /// Opens Google's page in its own window, once.
     pub(super) fn sign_in(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if !std::mem::replace(&mut self.signing_in, true) {
             self.spawn(async {
                 Msg::SignedIn(tokio::task::spawn_blocking(crate::signin::ask).await.map_err(Into::into).flatten())

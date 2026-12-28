@@ -1,5 +1,5 @@
 //! The YouTube session from the sign-in window: its cookies, what signs a request with them, and
-//! where they are kept (encrypted by Windows for this user). They only ever go to youtube.com.
+//! where they are kept (encrypted by Windows for this user; on Linux in a file only this user can read). They only ever go to youtube.com.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -41,7 +41,7 @@ impl Session {
     }
 
     /// Takes what the browser has now for the session that had `sent`. Whether Google changed it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn replace(&self, sent: &str, header: &str) -> bool {
         let (mut cookies, new) = (self.0.lock().unwrap(), parse(header));
         if secret(&new).is_none() || secret(&cookies).is_none() || secret(&cookies) != secret(&parse(sent)) {
@@ -168,10 +168,19 @@ fn file() -> Option<PathBuf> {
 
 fn save(cookies: &Cookies) {
     let Some((f, sealed)) = file().zip(dpapi(header(cookies).as_bytes(), true)) else { return };
-    let kept = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(f, sealed));
+    let kept = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| keep(&f, &sealed));
     if let Err(e) = kept {
         log::warn!("the session couldn't be kept: {e}");
     }
+}
+
+/// Writes a file that only this user can read, from its first byte.
+fn keep(f: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut to = std::fs::OpenOptions::new();
+    to.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut to, 0o600);
+    std::io::Write::write_all(&mut to.open(f)?, data)
 }
 
 /// `data` encrypted (or decrypted) by Windows with this user's own key.
@@ -210,8 +219,14 @@ fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
     }
 }
 
+/// As it is: the browser that signed in has the same cookies beside it, and keeps them in the clear.
+#[cfg(target_os = "linux")]
+fn dpapi(data: &[u8], _: bool) -> Option<Vec<u8>> {
+    Some(data.to_vec())
+}
+
 /// Elsewhere there is no sign-in window yet, so nothing to keep.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn dpapi(_: &[u8], _: bool) -> Option<Vec<u8>> {
     None
 }
@@ -242,7 +257,7 @@ mod tests {
         assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; SIDCC=1; OLD=2; T=a=b");
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn takes_the_browsers_cookies_for_the_same_session_only() {
         let s = Session(Arc::new(Mutex::new(parse("SAPISID=a; __Secure-1PSIDTS=1"))));
@@ -252,6 +267,17 @@ mod tests {
         assert!(s.replace("SAPISID=a", "SAPISID=a; __Secure-1PSIDTS=2"));
         assert!(!s.replace("SAPISID=a", "SAPISID=a; __Secure-1PSIDTS=2; SIDCC=3"));
         assert_eq!(header(&s.0.lock().unwrap()), "SAPISID=a; __Secure-1PSIDTS=2; SIDCC=3");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = std::env::temp_dir().join(format!("meetube-session-{}", std::process::id()));
+        keep(&f, b"SAPISID=a; b=long").unwrap();
+        keep(&f, b"SAPISID=a").unwrap();
+        assert_eq!((std::fs::read(&f).unwrap(), std::fs::metadata(&f).unwrap().permissions().mode() & 0o777), (b"SAPISID=a".to_vec(), 0o600));
+        std::fs::remove_file(f).unwrap();
     }
 
     #[cfg(windows)]

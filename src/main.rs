@@ -11,7 +11,7 @@ mod lounge;
 mod mpv;
 mod report;
 mod session;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod signin;
 mod sound;
 mod update;

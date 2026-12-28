@@ -435,7 +435,7 @@ impl Yt {
         let mut last = self.renewed.lock().await;
         let (cookies, _) = self.session.headers().ok_or_else(|| anyhow::anyhow!("signed out"))?;
         // By the browser that signed in: Google gives only that one new cookies.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if crate::session::browser().is_some_and(|b| b.exists()) {
             if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
                 return Ok(false);
