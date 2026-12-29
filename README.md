@@ -49,6 +49,7 @@ This is a beta. Linux and macOS are little tried, and **signing in doesn't work 
 
 - Unpack the `tar.gz` and run `meetube`.
 - It needs the system's libmpv: `libmpv2` on Debian and Ubuntu.
+- Desktop media controls can show and control MeeTube and MeeTune through MPRIS on the session bus. With [playerctl](https://github.com/altdesktop/playerctl), try `playerctl -p meetube play-pause` or `playerctl -p meetube metadata`.
 - Signing in needs WebKitGTK 4.1, which many systems have: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch. Keep `meetube-signin` next to `meetube`.
 - Other scripts, like Malayalam or Japanese, are drawn with your system's fonts. If you see boxes, install the Noto fonts: `fonts-noto-core` and `fonts-noto-cjk` on Debian and Ubuntu.
 

@@ -32,6 +32,8 @@ mod extras;
 mod meetune;
 mod meetune_look;
 mod meetune_ui;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod player;
 mod queue;
 mod remote;
@@ -114,6 +116,8 @@ enum Msg {
     Update(anyhow::Result<Option<Update>>, bool),
     /// A phone asks for something.
     Phone(crate::lounge::Cmd),
+    #[cfg(target_os = "linux")]
+    Media(mpris::Command),
     /// The download of this number is done: how large its file is.
     Kept(u64, anyhow::Result<u64>),
     /// Its installer, downloaded.
@@ -330,6 +334,8 @@ pub struct App {
     spare: Option<shorts::Spare>,
     preview: Option<browse::Preview>,
     remote: remote::Remote,
+    #[cfg(target_os = "linux")]
+    mpris: Option<mpris::Service>,
     downloads: downloads::Downloads,
     tune: meetune::MeeTune,
 }
@@ -420,6 +426,8 @@ impl App {
             spare: None,
             preview: None,
             remote: Default::default(),
+            #[cfg(target_os = "linux")]
+            mpris: None,
             downloads: downloads::Downloads::new(get("downloads").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()),
             update: None,
             updating: false,
@@ -438,6 +446,8 @@ impl App {
         if !cfg!(test) {
             app.check_update(false);
             app.wait_for_phones();
+            #[cfg(target_os = "linux")]
+            app.start_mpris();
         }
         app.apply_look();
         app.apply_fonts();
@@ -827,6 +837,8 @@ impl App {
                 Msg::Later(v) => self.later = v,
                 Msg::Update(u, asked) => self.found_update(u, asked),
                 Msg::Phone(c) => self.obey_phone(c),
+                #[cfg(target_os = "linux")]
+                Msg::Media(c) => self.media_command(c),
                 Msg::Kept(key, done) => self.kept(key, done),
                 Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
@@ -1432,6 +1444,8 @@ impl eframe::App for App {
         let ended = matches!(&self.player, Some(Ok(p)) if p.ended());
         self.count_down(ended, Instant::now());
         self.tell_phones();
+        #[cfg(target_os = "linux")]
+        self.update_mpris();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

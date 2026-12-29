@@ -23,6 +23,8 @@ const EVENT_NONE: c_int = 0;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
+#[cfg(target_os = "linux")]
+const EVENT_PLAYBACK_RESTART: c_int = 21;
 const END_FILE_EOF: c_int = 0;
 const END_FILE_ERROR: c_int = 4;
 const RENDER_API_TYPE: c_int = 1;
@@ -208,6 +210,9 @@ pub struct Player {
     pub error: Option<String>,
     /// Where it was and how long it is, as last seen: tells a stream cut off from a real end.
     seen: (f64, f64),
+    /// Changes when playback resumes after a load or seek, including seeks from the UI.
+    #[cfg(target_os = "linux")]
+    pub restarts: u64,
     /// The video asked for is the one mpv has: until then what it says is about the last one.
     loaded: bool,
     /// Where it was asked to start, until it has.
@@ -269,7 +274,11 @@ impl Player {
                 return Err(crate::trf!("mpv can't draw in this window: {}", error(api, r)));
             }
             (api.render_context_set_update_callback)(render, Some(repaint), wake_ptr);
-            Ok(Self { api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None })
+            Ok(Self {
+                api, mpv, render, target: None, _wake: wake, error: None, seen: (0.0, 0.0), loaded: false, from: None,
+                #[cfg(target_os = "linux")]
+                restarts: 0,
+            })
         }
     }
 
@@ -405,6 +414,12 @@ impl Player {
         self.seen.0
     }
 
+    /// Reuse the readings from poll for desktop media controls.
+    #[cfg(target_os = "linux")]
+    pub fn clock(&self) -> (f64, f64) {
+        self.seen
+    }
+
     pub fn seek(&self, to: f64) {
         self.seek_as(to.max(0.0), "absolute+exact");
     }
@@ -436,6 +451,8 @@ impl Player {
             match e.id {
                 EVENT_NONE => break,
                 EVENT_FILE_LOADED => self.loaded = true,
+                #[cfg(target_os = "linux")]
+                EVENT_PLAYBACK_RESTART => self.restarts = self.restarts.wrapping_add(1),
                 EVENT_END_FILE if !e.data.is_null() => {
                     // SAFETY: an END_FILE event's data is an mpv_event_end_file.
                     let end = unsafe { &*(e.data as *const EndFile) };
