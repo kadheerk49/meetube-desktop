@@ -167,8 +167,18 @@ unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void
     }
 }
 
-// ponytail: EGL only (Wayland, and X11 through glutin's EGL); GLX and macOS when someone runs there.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
+    static GL: OnceLock<Option<libloading::Library>> = OnceLock::new();
+    // SAFETY: the system's OpenGL, which the window draws with; it has every function by name.
+    unsafe {
+        let Some(gl) = GL.get_or_init(|| libloading::Library::new("/System/Library/Frameworks/OpenGL.framework/OpenGL").ok()) else { return null_mut() };
+        gl.get::<*mut c_void>(CStr::from_ptr(name).to_bytes_with_nul()).map(|s| *s).unwrap_or(null_mut())
+    }
+}
+
+// ponytail: EGL only (Wayland, and X11 through glutin's EGL); GLX when someone runs there.
+#[cfg(not(any(windows, target_os = "macos")))]
 unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
     static EGL: OnceLock<Option<libloading::Library>> = OnceLock::new();
     // SAFETY: eglGetProcAddress from the system's libEGL.
@@ -595,6 +605,17 @@ fn run(options: &[(&str, &str)], from: &std::path::Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Without it mpv says "not supported", and no video plays. Linux has it only with a graphics driver.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn mpv_finds_opengl() {
+        // SAFETY: a name that ends in NUL; what is found isn't called.
+        let has = |name: &std::ffi::CStr| !unsafe { super::gl_proc(std::ptr::null_mut(), name.as_ptr()) }.is_null();
+        assert!(has(c"glGetString") && has(c"glDrawArrays"));
+        assert!(cfg!(windows) || has(c"glGenFramebuffers") && has(c"glGetStringi"));
+        assert!(!has(c"glNoSuchThing"));
+    }
+
     #[test]
     fn a_video_cut_off_is_told_from_one_that_ended() {
         let cut = super::cut;
