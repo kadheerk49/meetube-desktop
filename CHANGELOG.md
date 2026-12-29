@@ -8,10 +8,26 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
+| [**0.2.1** Beta](#021-beta) | 2026-12-29 | Sign in on Linux, smoother scrolling |
 | [**0.2.0** Beta](#020-beta) | 2026-12-27 | MeeTune: YouTube Music on your computer |
 | [**0.1.7** Beta](#017-beta) | 2026-12-23 | Video plays on PCs without Vulkan |
 | [**0.1.6** Beta](#016-beta) | 2026-12-23 | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
+
+## 0.2.1 Beta
+
+> **Sign in on Linux**<br>
+> 📅 2026-12-29
+
+### ✨ Highlights
+
+- **Sign in on Linux:** Google's own page opens in a separate window, as on Windows. It needs WebKitGTK 4.1, which many systems have; the README says what to install if yours doesn't.
+- **Smoother touchpad scrolling:** fast swipes no longer jump, and the page no longer freezes for a moment when a video passes under the pointer. On Linux, a swipe now glides on after you lift your fingers.
+- **Alt + Left goes back**, also while you type in the search box. On a Mac it still moves the cursor by a word there.
+
+### 🐛 Fixes
+
+- **No video on Ubuntu 24.04:** the app asked for videos in a way that older versions of mpv refuse. They play now, and go on where you left off.
 
 ## 0.2.0 Beta
 
