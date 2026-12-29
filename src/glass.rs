@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::lang::tr;
-use egui::{Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme, Ui, WidgetInfo, Role, pos2, vec2};
+use egui::{Button, Color32, CornerRadius, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme, Ui, WidgetInfo, Role, pos2, vec2};
 
 /// MeeTube red.
 pub const DEFAULT_ACCENT: [u8; 3] = [0xF2, 0x1F, 0x2B];
@@ -44,9 +44,34 @@ pub struct Tune {
     /// The seek bar's: the place in `seekhead::THUMBS`, and whether it glows.
     pub thumb: usize,
     pub seek_glow: bool,
+    pub menu: Menu,
 }
 
-static TUNE: RwLock<Tune> = RwLock::new(Tune { radius: RADIUS, black: false, still: false, frost: 0, blur: 13.0, card: 300.0, seek: None, loader: 0, thumb: 0, seek_glow: true });
+/// What menus are made of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Menu {
+    /// The place in `MENUS`.
+    pub look: usize,
+    /// How much of what is behind shows, 0 to 1; how blurred, and how bent at the edges, in points.
+    pub clear: f32,
+    pub blur: f32,
+    pub bend: f32,
+}
+
+/// The looks, and the clearness (percent), blur and bend each starts with; the last two aren't glass.
+pub const MENUS: [(&str, [u8; 3]); 6] = [
+    ("Liquid glass", [90, 8, 26]),
+    ("Frosted", [55, 24, 0]),
+    ("Tinted", [60, 12, 16]),
+    ("See-through", [100, 4, 18]),
+    ("Solid", [0, 0, 0]),
+    ("AMOLED", [0, 0, 0]),
+];
+const TINTED: usize = 2;
+pub const SOLID: usize = 4;
+pub const AMOLED: usize = 5;
+
+static TUNE: RwLock<Tune> = RwLock::new(Tune { radius: RADIUS, black: false, still: false, frost: 0, blur: 13.0, card: 300.0, seek: None, loader: 0, thumb: 0, seek_glow: true, menu: Menu { look: 0, clear: 0.9, blur: 8.0, bend: 26.0 } });
 
 pub fn tune() -> Tune {
     *TUNE.read().unwrap()
@@ -135,11 +160,13 @@ macro_rules! icons {
     };
 }
 icons! {
+    ASK "ask"
     BACK "back"
     BOOKMARK "bookmark"
     BOOKMARK_FILL "bookmark_fill"
     CC "cc"
     CC_OFF "cc_off"
+    CHECK "check"
     CINEMA "cinema"
     CLOSE "close"
     COMMENT "comment"
@@ -169,6 +196,7 @@ icons! {
     MEETUNE "meetune"
     MIC "mic"
     MINI "mini"
+    MOON "moon"
     MORE "more"
     MUTE "mute"
     NEXT "next"
@@ -179,6 +207,7 @@ icons! {
     PLAY "play"
     PLAYLIST "playlist"
     PREV "prev"
+    QUALITY "quality"
     QUEUE "queue"
     RAIL "rail"
     REPEAT "repeat"
@@ -191,6 +220,7 @@ icons! {
     SHORTS_FILL "shorts_fill"
     SHUFFLE "shuffle"
     SORT "sort"
+    SPEED "speed"
     UP "up"
     SUBS "subs"
     SUBS_FILL "subs_fill"
@@ -597,18 +627,60 @@ impl Glass {
             *on = !*on;
             resp.mark_changed();
         }
-        let t = ui.ctx().animate_bool(resp.id, *on);
-        let p = ui.painter();
-        p.rect_filled(rect, 14.0, if *on { self.accent } else { self.surf });
-        if !*on {
-            p.rect_stroke(rect, 14.0, Stroke::new(1.5, self.weak), StrokeKind::Inside);
-        }
-        self.state(p, rect, 14.0, self.text, &resp);
-        let knob = pos2(egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t), rect.center().y);
-        p.circle_filled(knob, egui::lerp(7.0..=10.0, t), if *on { INK } else { self.weak });
         let on = *on;
+        self.paint_switch(ui, rect, on, resp.id);
+        self.state(ui.painter(), rect, 14.0, self.text, &resp);
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, tr(label)));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    fn paint_switch(&self, ui: &Ui, rect: Rect, on: bool, id: egui::Id) {
+        let t = ui.ctx().animate_bool(id, on);
+        let p = ui.painter();
+        p.rect_filled(rect, 14.0, if on { self.accent } else { self.surf });
+        if !on {
+            p.rect_stroke(rect, 14.0, Stroke::new(1.5, self.weak), StrokeKind::Inside);
+        }
+        let knob = pos2(egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t), rect.center().y);
+        p.circle_filled(knob, egui::lerp(7.0..=10.0, t), if on { INK } else { self.weak });
+    }
+
+    /// `weak`, where the background may be lighter than a panel's.
+    fn on_glass(&self) -> Color32 {
+        mix(self.weak, self.text, 0.8)
+    }
+
+    fn hov_on_glass(&self) -> Color32 {
+        self.hov.gamma_multiply(0.7)
+    }
+
+    /// A menu's row: `text`, with what follows the four spaces in it faint at the row's end.
+    pub fn menu_row(&self, icon: Icon, text: &str) -> Button<'static> {
+        self.row(icon, text, ())
+    }
+
+    fn row(&self, icon: Icon, text: &str, end: impl egui::IntoAtoms<'static>) -> Button<'static> {
+        let (name, value) = text.split_once("    ").unwrap_or((text, ""));
+        let mut right = egui::Atoms::new(egui::RichText::new(value).color(self.on_glass()));
+        right.extend_right(end.into_atoms());
+        Button::new((small(icon, self.text), name.to_owned())).gap(12.0).right_text(right)
+    }
+
+    /// One that opens a flyout.
+    pub fn menu_flyout(&self, ui: &mut Ui, icon: Icon, text: &str, add: impl FnOnce(&mut Ui)) {
+        flyout(ui, self.row(icon, text, chevron(self)), add);
+    }
+
+    /// One with a switch.
+    pub fn menu_switch(&self, ui: &mut Ui, icon: Icon, text: &str, on: bool) -> Response {
+        let id = egui::IdSalt::new("switch");
+        // Lower than the switch, which would make the row taller than the others.
+        let row = self.row(icon, text, egui::Atom::custom(id, vec2(48.0, 20.0))).atom_ui(ui);
+        if let Some(r) = row.rect(id) {
+            self.paint_switch(ui, Rect::from_center_size(r.center(), vec2(48.0, 28.0)), on, row.response.id);
+        }
+        row.response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, text));
+        row.response
     }
 
     /// Options side by side, the picked one on a pill. The one picked, when it changes.
@@ -635,6 +707,173 @@ impl Glass {
         }
         out
     }
+}
+
+fn small(icon: Icon, color: Color32) -> egui::Image<'static> {
+    egui::Image::from_bytes(icon.0, icon.1).tint(color).fit_to_exact_size(vec2(20.0, 20.0))
+}
+
+/// The style of every menu and the flyouts from it; egui's own squeezes the rows.
+pub fn menu(s: &mut egui::Style) {
+    let g = of(s.visuals.dark_mode);
+    s.spacing.menu_margin = MENU_MARGIN.into();
+    s.spacing.button_padding = vec2(12.0, 8.0);
+    s.spacing.item_spacing.y = 2.0;
+    s.spacing.interact_size.y = 36.0;
+    let v = &mut s.visuals;
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    // A check says what is picked.
+    v.selection.bg_fill = Color32::TRANSPARENT;
+    v.selection.stroke.color = g.text;
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.bg_stroke = Stroke::NONE;
+    }
+    let look = tune().menu.look;
+    if glassy(look) {
+        // `sheet` paints it.
+        (v.window_fill, v.window_stroke, v.popup_shadow) =
+            (Color32::TRANSPARENT, Stroke::NONE, Shadow::NONE);
+        v.weak_text_color = Some(g.on_glass());
+        for w in [
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.weak_bg_fill = g.hov_on_glass();
+        }
+    } else if look == AMOLED && g.dark {
+        (v.window_fill, v.window_stroke) = (
+            Color32::BLACK,
+            Stroke::new(1.0, Color32::from_white_alpha(46)),
+        );
+    }
+}
+
+const MENU_MARGIN: i8 = 6;
+
+fn glassy(look: usize) -> bool {
+    look < SOLID && crate::pane::works()
+}
+
+/// The glass a menu is on, in this look.
+pub fn pane(g: &Glass, m: Menu) -> crate::pane::Pane {
+    let tint = if m.look == TINTED {
+        mix(g.solid, g.accent, 0.55)
+    } else {
+        g.solid
+    };
+    crate::pane::Pane {
+        radius: (radius() + 2.0).min(18.0),
+        tint,
+        cover: 1.0 - m.clear,
+        blur: m.blur,
+        bend: m.bend,
+        dark: g.dark,
+    }
+}
+
+/// A small menu of this look at `r`, over something to see through it.
+pub fn menu_sample(ui: &Ui, g: &Glass, m: Menu, r: Rect) {
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    for (i, [r_, g_, b]) in [SWATCHES[4], SWATCHES[3], SWATCHES[6], SWATCHES[2]]
+        .into_iter()
+        .enumerate()
+    {
+        let x = egui::lerp(r.left() + 20.0..=r.right() - 20.0, i as f32 / 3.0);
+        p.circle_filled(
+            pos2(x, r.center().y + if i % 2 == 0 { -10.0 } else { 12.0 }),
+            20.0,
+            Color32::from_rgb(r_, g_, b),
+        );
+    }
+    let menu = Rect::from_center_size(r.center(), vec2(84.0, 50.0));
+    let round = (radius() + 2.0).min(14.0);
+    let mut ink = g.text;
+    if glassy(m.look) {
+        p.add(crate::pane::shape(&p, menu, pane(g, m)));
+    } else if m.look == AMOLED {
+        p.rect(
+            menu,
+            round,
+            Color32::BLACK,
+            Stroke::new(1.0, Color32::from_white_alpha(46)),
+            StrokeKind::Inside,
+        );
+        ink = Color32::WHITE;
+    } else {
+        p.rect(
+            menu,
+            round,
+            g.solid,
+            Stroke::new(1.0, g.line),
+            StrokeKind::Inside,
+        );
+    }
+    for (i, w) in [44.0, 58.0, 34.0].into_iter().enumerate() {
+        p.rect_filled(
+            Rect::from_min_size(menu.min + vec2(13.0, 11.0 + 11.5 * i as f32), vec2(w, 4.0)),
+            2.0,
+            ink,
+        );
+    }
+}
+
+/// A menu's contents, and the glass under them.
+fn sheet<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let m = tune().menu;
+    if !glassy(m.look) {
+        return add(ui);
+    }
+    let under = ui.painter().add(egui::Shape::Noop);
+    let r = add(ui);
+    let rect = ui.min_rect().expand(MENU_MARGIN.into());
+    ui.painter().set(
+        under,
+        crate::pane::shape(ui.painter(), rect, pane(&Glass::of(ui), m)),
+    );
+    r
+}
+
+/// `Popup::show`, on what menus are made of.
+pub trait ShowMenu {
+    fn show_menu<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>>;
+}
+
+impl ShowMenu for egui::Popup<'_> {
+    fn show_menu<R>(self, add: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+        self.show(|ui| sheet(ui, add))
+    }
+}
+
+/// The same over the video, whose controls are dark in either theme.
+pub fn menu_on_video(ctx: &egui::Context) -> egui::style::StyleModifier {
+    let dark = ctx.style_of(Theme::Dark);
+    egui::style::StyleModifier::new(move |s| {
+        *s = (*dark).clone();
+        menu(s);
+    })
+}
+
+/// One of a menu's options, checked when it is the picked one.
+pub fn menu_option(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
+    let ink = if on { Glass::of(ui).text } else { Color32::TRANSPARENT };
+    ui.add(Button::selectable(on, text.into()).right_text(small(icon::CHECK, ink)))
+}
+
+/// At the end of a row that opens a flyout.
+pub fn chevron(g: &Glass) -> egui::Image<'static> {
+    small(icon::FORWARD, g.on_glass()).fit_to_exact_size(vec2(16.0, 16.0))
+}
+
+/// `row`, and the menu it opens beside it.
+pub fn flyout(ui: &mut Ui, row: Button<'_>, add: impl FnOnce(&mut Ui)) {
+    egui::containers::menu::SubMenuButton::from_button(row).ui(ui, |ui| sheet(ui, add));
+}
+
+/// Text in a menu, in line with its rows'.
+pub fn menu_text(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 6)).show(ui, add);
 }
 
 /// A click target's name for screen readers, and the hand over it.
@@ -803,6 +1042,24 @@ mod tests {
                     let c = contrast(ink, on);
                     assert!(c >= 4.5, "dark={} {name} over {px:?}: {c:.2}", g.dark);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn text_reads_on_glass_over_anything() {
+        for (g, light) in [
+            (of(true), crate::pane::DARK_MOST),
+            (of(false), crate::pane::LIGHT_LEAST),
+        ] {
+            // The worst the shader lets through, and the row under the pointer.
+            let glass = Color32::from_gray((light.powf(1.0 / 2.2) * 255.0).round() as u8);
+            for (name, ink, on) in [
+                ("text", g.text, over(g.hov_on_glass(), glass)),
+                ("weak", g.on_glass(), over(g.hov_on_glass(), glass)),
+            ] {
+                let c = contrast(ink, on);
+                assert!(c >= 4.5, "dark={} {name}: {c:.2}", g.dark);
             }
         }
     }

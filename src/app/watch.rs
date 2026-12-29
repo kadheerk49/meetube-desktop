@@ -5,6 +5,7 @@ use super::player::hms;
 use super::*;
 use crate::yt_watch::{self, ChatMessage, ChatPage, Comment, CommentsPage, Go, Line, Rich};
 
+mod ask;
 mod comments;
 
 /// The side panel's width, and the narrowest window that has one.
@@ -18,6 +19,7 @@ const UP_NEXT: usize = 0;
 const COMMENTS: usize = 1;
 const TRANSCRIPT: usize = 2;
 const CHAT: usize = 3;
+const ASK: usize = 4;
 /// How tall a transcript or a chat is where the page itself scrolls.
 const BOX_H: f32 = 420.0;
 const CHAT_MAX: usize = 200;
@@ -62,6 +64,7 @@ pub(super) struct Panel {
     to_top: bool,
     /// What the wide comments have besides: filters, and what is being written.
     wide: comments::Wide,
+    ask: ask::Chat,
 }
 
 /// What came in for it.
@@ -78,6 +81,9 @@ pub(super) enum Got {
     Form(String, anyhow::Result<yt_watch::Form>),
     /// What YouTube said to a report.
     Reported(anyhow::Result<String>),
+    /// Gemini's answer to a question, or why there is none; and what else might be asked.
+    Answer(String, Result<String, String>),
+    Ideas(Vec<String>),
 }
 
 impl Panel {
@@ -143,6 +149,8 @@ impl Panel {
             Got::Written(w) => self.written(w),
             Got::Form(id, f) => self.form(&id, f.ok()),
             Got::Reported(_) => {}
+            Got::Answer(q, a) => self.ask.answered(&self.id, q, a),
+            Got::Ideas(q) => self.ask.thought(q),
         }
     }
 }
@@ -228,6 +236,11 @@ impl App {
 
     pub(super) fn panel_for(&mut self, id: &str) {
         if self.panel.id != id {
+            // Gemini gets no video that wasn't asked about: the next one starts without it.
+            if self.side_tab == ASK {
+                self.side_tab = UP_NEXT;
+            }
+            self.feed.ask = false;
             self.panel = Panel { id: id.to_owned(), ..Default::default() };
         }
     }
@@ -318,6 +331,12 @@ impl App {
     }
 
     fn tab_row(&mut self, ui: &mut Ui, video: &Video) {
+        if self.shown_tab(video) == ASK {
+            if self.ask_head(ui, &video.id) {
+                self.side_tab = UP_NEXT;
+            }
+            return;
+        }
         let (tabs, shown) = (self.tabs_of(video), self.shown_tab(video));
         let names: Vec<&str> = tabs.iter().map(|t| t.1).collect();
         if let Some(i) = Glass::of(ui).track(ui, &names, tabs.iter().position(|t| t.0 == shown).unwrap_or(0)) {
@@ -327,6 +346,10 @@ impl App {
 
     /// The tab picked; Up next for a video without it.
     fn shown_tab(&self, video: &Video) -> usize {
+        // It has the tabs' place, not one among them.
+        if self.side_tab == ASK && self.settings.ask {
+            return ASK;
+        }
         self.tabs_of(video).into_iter().map(|t| t.0).find(|t| *t == self.side_tab).unwrap_or(UP_NEXT)
     }
 
@@ -336,6 +359,7 @@ impl App {
             COMMENTS => self.comments_view(ui, video),
             TRANSCRIPT => return self.transcript_view(ui, video, max_h),
             CHAT => return self.chat_view(ui, video, max_h),
+            ASK => return self.ask_view(ui, video, max_h),
             _ => self.up_next(ui, video),
         }
         ui.add_space(16.0);
@@ -425,11 +449,12 @@ impl App {
             // The buttons stay together, under the channel when they don't fit beside it.
             let [likes, dislikes] = self.votes(&video.id);
             let room = ui.available_size_before_wrap().x;
-            if room < 442.0 {
+            let ask = self.settings.ask;
+            if room < if ask { 494.0 } else { 442.0 } {
                 ui.end_row();
             } else if self.settings.cinema {
                 // At the column's right end, as on youtube.com.
-                let w = g.connected_w(ui, &likes) + g.connected_w(ui, &dislikes) + 8.0 + 4.0 * 44.0 + 3.0 * 8.0;
+                let w = g.connected_w(ui, &likes) + g.connected_w(ui, &dislikes) + 8.0 + 4.0 * 44.0 + 3.0 * 8.0 + if ask { 52.0 } else { 0.0 };
                 ui.add_space((room - w - 1.0).max(0.0));
             }
             let (up, down) = (liked == Some(true), liked == Some(false));
@@ -441,6 +466,10 @@ impl App {
             let now = ui.input(|i| i.time);
             let share = g.icon_button(ui, icon::SHARE, 44.0, true, "Copy link");
             self.panel.copy_link(&share, url.clone());
+            if ask && g.icon_button(ui, icon::ASK, 44.0, true, "Ask about this video").clicked() {
+                self.panel.ask.show = self.side_tab != ASK;
+                self.side_tab = if self.side_tab == ASK { UP_NEXT } else { ASK };
+            }
             let mut copy = None;
             let saved = self.saved().iter().any(|s| s.id == video.id);
             if g.icon_button(ui, if saved { icon::BOOKMARK_FILL } else { icon::BOOKMARK }, 44.0, true, if saved { "Take it off Watch later" } else { "Watch later" }).clicked() {
@@ -450,7 +479,7 @@ impl App {
             let more = g.icon_button(ui, icon::MORE, 44.0, true, "More");
             let at = self.position_in(&video.id).filter(|at| *at >= 1.0);
             let transcript = self.tabs_of(video).iter().any(|t| t.0 == TRANSCRIPT);
-            egui::Popup::menu(&more).show(|ui| {
+            egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
                 if ui.button(tr("Copy link")).clicked() {
                     copy = Some(url.clone());
                 }
@@ -811,7 +840,7 @@ fn related_list(ui: &mut Ui, items: &[Video], saved: &[Video], hits: &mut Hits) 
         if resp.contains_pointer() || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more)) {
             paint_icon(ui, icon::MORE, dots.center(), 20.0, g.weak);
         }
-        egui::Popup::menu(&more).show(|ui| {
+        egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
             let url = format!("https://www.youtube.com/watch?v={}", v.id);
             if ui.button(tr(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" })).clicked() {
                 hits.save = Some(v.clone());
@@ -947,7 +976,7 @@ fn line_row(ui: &mut Ui, g: &Glass, at: f64, text: &str, on: bool) -> egui::Resp
 fn rich(ui: &mut Ui, r: &Rich, size: f32, rows: usize) -> (Option<Go>, bool) {
     let g = Glass::of(ui);
     let font = FontId::proportional(size);
-    let link = if g.dark { Color32::from_rgb(0x8A, 0xB4, 0xF8) } else { Color32::from_rgb(0x0B, 0x57, 0xD0) };
+    let link = link_ink(&g);
     let mut job = LayoutJob::default();
     let mut end = 0;
     for (at, _) in &r.links {
@@ -957,15 +986,25 @@ fn rich(ui: &mut Ui, r: &Rich, size: f32, rows: usize) -> (Option<Go>, bool) {
     }
     job.append(&r.text[end..], 0.0, egui::TextFormat::simple(font, g.text));
     job.wrap.max_rows = rows;
+    linked(ui, job, &r.text, &r.links, size)
+}
+
+fn link_ink(g: &Glass) -> Color32 {
+    if g.dark { Color32::from_rgb(0x8A, 0xB4, 0xF8) } else { Color32::from_rgb(0x0B, 0x57, 0xD0) }
+}
+
+/// `text` as `job` has it, to select, and to click where `links` are.
+fn linked(ui: &mut Ui, job: LayoutJob, text: &str, links: &[(std::ops::Range<usize>, Go)], size: f32) -> (Option<Go>, bool) {
+    let g = Glass::of(ui);
     let (pos, galley, resp) = egui::Label::new(job).selectable(true).layout_in_ui(ui);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &r.text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let cut = galley.elided;
     let over = resp.interact_pointer_pos().or(resp.hover_pos()).and_then(|p| {
         let c = galley.cursor_from_pos(p - pos);
         // Past the end of a line it gives the line's last letter.
         let near = galley.pos_from_cursor(c).expand2(vec2(size, 4.0)).contains(p - pos.to_vec2());
-        let i = r.text.char_indices().nth(c.index.0).map_or(r.text.len(), |(i, _)| i);
-        r.links.iter().find(|(at, _)| near && at.contains(&i))
+        let i = text.char_indices().nth(c.index.0).map_or(text.len(), |(i, _)| i);
+        links.iter().find(|(at, _)| near && at.contains(&i))
     });
     egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, pos, galley, g.text, egui::Stroke::NONE);
     if over.is_some() {

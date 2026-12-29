@@ -189,12 +189,14 @@ impl App {
         let lit = ui.ctx().animate_bool(id, resp.hovered());
         ui.painter().add(typing::ring(dot.center(), turn, lit));
         let mut out = false;
-        egui::Popup::menu(&resp).show(|ui| {
+        egui::Popup::menu(&resp).style(glass::menu).show_menu(|ui| {
             if let Some(a) = &self.account {
-                ui.label(RichText::new(&a.name).font(glass::semibold(15.0)).color(g.text));
-                if !a.handle.is_empty() {
-                    ui.label(RichText::new(&a.handle).color(g.weak).size(13.0));
-                }
+                glass::menu_text(ui, |ui| {
+                    ui.label(RichText::new(&a.name).font(glass::semibold(15.0)).color(g.text));
+                    if !a.handle.is_empty() {
+                        ui.label(RichText::new(&a.handle).color(g.weak).size(13.0));
+                    }
+                });
                 ui.separator();
             }
             if ui.button(tr("Manage on youtube.com")).clicked() {

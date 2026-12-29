@@ -162,11 +162,11 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         let mut picked = None;
-        egui::Popup::menu(&r).show(|ui| {
+        egui::Popup::menu(&r).style(glass::menu).show_menu(|ui| {
             let streams = self.streams.get(&v.id).and_then(|s| s.1.as_ref().ok());
             let sound = streams.map_or(0, |s| self.audio_of(&v.id, s).aac_size);
             let Some(s) = streams.filter(|_| sound > 0) else {
-                ui.weak(tr("This video can't be downloaded"));
+                glass::menu_text(ui, |ui| drop(ui.weak(tr("This video can't be downloaded"))));
                 return;
             };
             let mut heights = s.heights();
@@ -180,7 +180,7 @@ impl App {
             if ui.button(format!("{}  ·  {}", tr("Sound only"), megabytes(sound))).clicked() {
                 picked = Some((0, 0));
             }
-            ui.menu_button("MP3", |ui| {
+            glass::flyout(ui, egui::Button::new("MP3").right_text(glass::chevron(g)), |ui| {
                 for kbps in MP3 {
                     // The sound YouTube has is of 128.
                     if ui.button(format!("{}  ·  {}", trf!("{} kbps", kbps), megabytes(sound * u64::from(kbps) / 128))).clicked() {
@@ -234,7 +234,7 @@ impl App {
                             }
                         } else {
                             let more = g.icon_button(&mut right, icon::MORE, 40.0, false, "More options");
-                            egui::Popup::menu(&more).show(|ui| {
+                            egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
                                 if here && ui.button(tr("Show in folder")).clicked() {
                                     asked = Some((i, Do::Show));
                                 }

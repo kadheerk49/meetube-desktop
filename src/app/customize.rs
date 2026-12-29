@@ -30,6 +30,11 @@ pub(super) struct Look {
     /// `glass::Tune::frost`, and its blur.
     frost: usize,
     blur: u8,
+    /// `glass::Menu`, its clearness in percent.
+    menu: usize,
+    menu_clear: u8,
+    menu_blur: u8,
+    menu_bend: u8,
     /// None follows the accent.
     seek: Option<[u8; 3]>,
     /// The place in `seekhead::THUMBS`, and the file of "Your picture".
@@ -46,7 +51,8 @@ pub(super) struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { black: false, radius: 12, still: false, cards: 1, font: 0, font_file: String::new(), frost: 0, blur: 13, seek: None, thumb: 0, thumb_file: String::new(), seek_glow: true, mini: 100, icon: 0, ground: 0, loader: 0 }
+        let [menu_clear, menu_blur, menu_bend] = glass::MENUS[0].1;
+        Self { menu: 0, menu_clear, menu_blur, menu_bend, black: false, radius: 12, still: false, cards: 1, font: 0, font_file: String::new(), frost: 0, blur: 13, seek: None, thumb: 0, thumb_file: String::new(), seek_glow: true, mini: 100, icon: 0, ground: 0, loader: 0 }
     }
 }
 
@@ -56,12 +62,21 @@ impl Look {
     }
 
     fn tune(&self) -> glass::Tune {
-        glass::Tune { radius: self.radius.min(24) as f32, black: self.black, still: self.still, frost: self.frost, blur: self.blur.clamp(4, 20) as f32, card: CARDS[self.cards.min(2)], seek: self.seek, loader: self.loader, thumb: self.thumb, seek_glow: self.seek_glow }
+        glass::Tune { radius: self.radius.min(24) as f32, black: self.black, still: self.still, frost: self.frost, blur: self.blur.clamp(4, 20) as f32, card: CARDS[self.cards.min(2)], seek: self.seek, loader: self.loader, thumb: self.thumb, seek_glow: self.seek_glow, menu: menu(self.menu.min(glass::MENUS.len() - 1), [self.menu_clear, self.menu_blur, self.menu_bend]) }
     }
 
     fn icon(&self) -> (&'static str, &'static [u8]) {
         let grounds = ICONS[self.icon.min(ICONS.len() - 1)].1;
         grounds[self.ground.min(grounds.len() - 1)]
+    }
+}
+
+fn menu(look: usize, [clear, blur, bend]: [u8; 3]) -> glass::Menu {
+    glass::Menu {
+        look,
+        clear: clear.min(100) as f32 / 100.0,
+        blur: blur.min(40) as f32,
+        bend: bend.min(40) as f32,
     }
 }
 
@@ -202,6 +217,55 @@ impl App {
         section(ui, g, "Look", |ui| {
             setting(ui, g, "Corners", "How round pictures, cards and menus are", 230.0, |ui| slider(ui, g, &mut look.radius, 0..=24, "", "Corners"));
             setting(ui, g, "Cards", "How large videos are in a list, and so how many fit side by side", 230.0, |ui| pick(ui, g, &["Small", "Medium", "Large"], &mut look.cards));
+        });
+        section(ui, g, "Menus", |ui| {
+            ui.label(RichText::new(tr("What menus are made of. AMOLED is black in the dark theme, and over a video in either.")).color(g.weak).size(13.0));
+            ui.add_space(4.0);
+            let (picked, own) = (look.menu.min(glass::MENUS.len() - 1), glass::tune().menu);
+            if let Some(i) = tiles(
+                ui,
+                g,
+                &glass::MENUS.map(|m| m.0),
+                picked,
+                150.0,
+                112.0,
+                |ui, i, r| {
+                    glass::menu_sample(
+                        ui,
+                        g,
+                        if i == picked {
+                            own
+                        } else {
+                            menu(i, glass::MENUS[i].1)
+                        },
+                        r.shrink2(vec2(6.0, 4.0)),
+                    );
+                },
+            ) {
+                look.menu = i;
+                [look.menu_clear, look.menu_blur, look.menu_bend] = glass::MENUS[i].1;
+            }
+            if look.menu < glass::SOLID {
+                setting(
+                    ui,
+                    g,
+                    "Transparency",
+                    "How much shows of what is behind them",
+                    230.0,
+                    |ui| slider(ui, g, &mut look.menu_clear, 0..=100, "%", "Transparency"),
+                );
+                setting(ui, g, "Softness", "How blurred that is", 230.0, |ui| {
+                    slider(ui, g, &mut look.menu_blur, 0..=40, "", "Softness")
+                });
+                setting(
+                    ui,
+                    g,
+                    "Bent edges",
+                    "How far the edges bend it, as thick glass does",
+                    230.0,
+                    |ui| slider(ui, g, &mut look.menu_bend, 0..=40, "", "Bent edges"),
+                );
+            }
         });
         section(ui, g, "Start over", |ui| {
             setting(ui, g, "Reset look to default", "Theme, colours, sizes, font, player, spinner and icon", 130.0, |ui| self.reset_look(ui, g));
@@ -579,10 +643,21 @@ mod tests {
 
     #[test]
     fn settings_out_of_range_still_draw() {
-        let l: Look = serde_json::from_str(r#"{"radius":255,"cards":9,"frost":9,"blur":0,"mini":0,"icon":99,"ground":99,"loader":99,"thumb":99,"new":1}"#).unwrap();
+        let l: Look = serde_json::from_str(r#"{"radius":255,"cards":9,"frost":9,"blur":0,"mini":0,"icon":99,"ground":99,"loader":99,"thumb":99,"menu":99,"menu_clear":255,"menu_blur":255,"new":1}"#).unwrap();
         let t = l.tune();
         assert_eq!((t.radius, t.card, t.blur, l.mini_scale()), (24.0, 400.0, 4.0, 0.8));
         assert_eq!(l.icon().0, "bytes://app-icon-gta_vi.png");
+        assert_eq!(
+            t.menu,
+            glass::Menu {
+                look: glass::AMOLED,
+                clear: 1.0,
+                blur: 40.0,
+                bend: 26.0
+            }
+        );
+        // What the glass is before the settings are read, too.
+        assert_eq!(Look::default().tune().menu, menu(0, glass::MENUS[0].1));
         // Settings from before these were there.
         assert!(l.seek_glow && l.thumb_file.is_empty());
         assert_eq!(serde_json::from_str::<Settings>(r#"{"autoplay":true}"#).unwrap().next_delay, 10);

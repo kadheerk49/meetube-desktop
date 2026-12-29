@@ -12,7 +12,7 @@ use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::covers;
-use crate::glass::{self, GAP, Glass, INK, Icon, icon, named, paint_icon};
+use crate::glass::{self, GAP, Glass, INK, Icon, ShowMenu, icon, named, paint_icon};
 use crate::lang::tr;
 use crate::loader;
 use crate::mpv;
@@ -193,6 +193,10 @@ struct Settings {
     /// Seconds before the next video, 0 at once.
     next_delay: u8,
     sponsorblock: bool,
+    /// None but in what the user keeps: History, Watch later, likes and playlists.
+    hide_shorts: bool,
+    /// The button that asks Gemini about a video.
+    ask: bool,
     captions: bool,
     /// The captions last picked, by name.
     caption: String,
@@ -223,7 +227,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: String::new(), volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, preview: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
+        Self { language: String::new(), volume: 100.0, muted: false, speed: 1.0, max_height: 1080, autoplay: true, next_delay: 10, sponsorblock: true, hide_shorts: false, ask: true, captions: false, caption: String::new(), theme: 0, accent: glass::DEFAULT_ACCENT, cinema: false, accent_from_video: true, rail_open: false, mini_corner: 3, card_glow: true, preview: true, search_glow: true, ambient: true, ambient_speed: 1, look: Default::default(), sound: Default::default() }
     }
 }
 
@@ -280,6 +284,8 @@ pub struct App {
     countdown: Option<player::upnext::Countdown>,
     fullscreen: bool,
     side_tab: usize,
+    /// The key Gemini answers with.
+    gemini: String,
     pointer_moved: f64,
     history: Vec<Video>,
     saved: Vec<Video>,
@@ -394,6 +400,7 @@ impl App {
             countdown: None,
             fullscreen: false,
             side_tab: 0,
+            gemini: crate::session::gemini(),
             pointer_moved: 0.0,
             history,
             saved,
@@ -473,7 +480,7 @@ impl App {
         }
         // Wherever it was found, a Short opens as one; but a queue plays on in one place.
         let page = match page {
-            Page::Watch(v) if v.is_short() && self.queue.is_empty() => Page::Short(browse::plain(&v)),
+            Page::Watch(v) if v.is_short() && self.queue.is_empty() && !self.settings.hide_shorts => Page::Short(browse::plain(&v)),
             page => page,
         };
         if self.page() != page {
@@ -730,9 +737,12 @@ impl App {
                 Msg::Tune(got) => self.tune_got(got),
                 #[cfg(windows)]
                 Msg::Voice(key, heard) => self.heard(key, heard),
-                Msg::Watch(id, w) => {
+                Msg::Watch(id, mut w) => {
                     self.fetching.remove(&format!("w{id}"));
-                    if let Ok(w) = &w {
+                    if let Ok(w) = &mut w {
+                        if self.settings.hide_shorts {
+                            w.related.retain(|v| !v.is_short());
+                        }
                         // A video opened from a link gets its title and channel for History.
                         if let Some(h) = self.history.iter_mut().find(|h| h.id == id && h.title.is_empty()) {
                             *h = filled(h, w);
@@ -836,8 +846,16 @@ impl App {
         if let Some(page) = crate::instance::link().and_then(|l| linked(&l)) {
             self.open_there(page);
         }
+        // A link to one, too, plays as any video.
+        if self.settings.hide_shorts
+            && let Some(p) = self.pages.last_mut()
+            && let Page::Short(v) = &*p
+        {
+            *p = Page::Watch(v.clone());
+        }
         // Its streams tell what a bare link or an old History entry doesn't.
         if self.queue.is_empty()
+            && !self.settings.hide_shorts
             && let Some(p @ Page::Watch(_)) = self.pages.last_mut()
             && let Page::Watch(v) = &*p
             && matches!(self.streams.get(&v.id), Some((_, Ok(s))) if s.short)
@@ -899,7 +917,11 @@ impl App {
         let shorts = self.list.browse && !home || self.list.filters.shorts();
         let before = self.list.items.len();
         let mut at = if append { self.feed.items.len() } else { 0 };
+        let hide = self.settings.hide_shorts && !matches!(self.list_page, Some(Page::Playlist { .. } | Page::Feed("Watch later" | "Liked videos" | "History", _)));
         for mut v in p.items {
+            if hide && v.is_short() {
+                continue;
+            }
             if v.kind == Kind::Short && !shorts {
                 if home && !self.feed.items.iter().any(|o| o.id == v.id) {
                     self.feed.items.insert(at, v);
@@ -1163,6 +1185,7 @@ impl App {
             rows.extend([(icon::BOOKMARK, icon::BOOKMARK_FILL, "Watch later", Page::Saved), (icon::HISTORY, icon::HISTORY, "History", Page::History)]);
         }
         rows.push((icon::DOWNLOAD, icon::DOWNLOAD, "Downloads", Page::Downloads));
+        rows.retain(|r| r.3 != Page::Shorts || !self.settings.hide_shorts);
         for (off, on, label, target) in rows {
             let here = page == target || (target == Page::Shorts && matches!(page, Page::Short(_)));
             let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 44.0));
@@ -1237,7 +1260,7 @@ impl App {
 
     /// Pinning `v`'s channel, and its place among the pinned, with a right click on `resp`.
     fn pin_menu(&mut self, resp: &egui::Response, v: &Video) {
-        resp.context_menu(|ui| {
+        egui::Popup::context_menu(resp).style(glass::menu).show_menu(|ui| {
             let at = self.pinned.iter().position(|c| c.channel_id == v.channel_id);
             if ui.button(tr(if at.is_some() { "Unpin from sidebar" } else { "Pin to sidebar" })).clicked() {
                 self.toggle_pin(v);
@@ -1702,7 +1725,7 @@ fn card_menu(ui: &mut Ui, v: &Video, saved: &[Video], hits: &mut Hits, resp: &eg
     if resp.contains_pointer() || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more)) {
         paint_icon(ui, icon::MORE, dots.center(), 20.0, g.weak);
     }
-    egui::Popup::menu(&more).show(|ui| {
+    egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
         let list = v.kind == Kind::Playlist;
         let url = format!("https://www.youtube.com/{}={}", if list { "playlist?list" } else { "watch?v" }, v.id);
         if !list {

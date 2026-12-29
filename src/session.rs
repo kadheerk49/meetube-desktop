@@ -16,8 +16,7 @@ pub struct Session(Arc<Mutex<Cookies>>);
 impl Session {
     /// The one kept from last time, if there is one.
     pub fn load() -> Self {
-        let cookies = file().and_then(|f| std::fs::read(f).ok()).and_then(|b| dpapi(&b, false)).and_then(|b| String::from_utf8(b).ok());
-        Self(Arc::new(Mutex::new(parse(&cookies.unwrap_or_default()))))
+        Self(Arc::new(Mutex::new(parse(&read(file())))))
     }
 
     pub fn signed_in(&self) -> bool {
@@ -167,10 +166,38 @@ fn file() -> Option<PathBuf> {
 }
 
 fn save(cookies: &Cookies) {
-    let Some((f, sealed)) = file().zip(dpapi(header(cookies).as_bytes(), true)) else { return };
+    seal(file(), &header(cookies));
+}
+
+fn read(f: Option<PathBuf>) -> String {
+    f.and_then(|f| std::fs::read(f).ok()).and_then(|b| dpapi(&b, false)).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
+fn seal(f: Option<PathBuf>, text: &str) {
+    let Some((f, sealed)) = f.zip(dpapi(text.as_bytes(), true)) else { return };
     let kept = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| keep(&f, &sealed));
     if let Err(e) = kept {
-        log::warn!("the session couldn't be kept: {e}");
+        log::warn!("{:?} couldn't be kept: {e}", f.file_name());
+    }
+}
+
+fn gemini_file() -> Option<PathBuf> {
+    // A test has no key, and leaves the user's alone.
+    if cfg!(test) { None } else { Some(data_dir()?.join("gemini")) }
+}
+
+/// The person's Gemini API key, kept as the session is; empty without one.
+pub fn gemini() -> String {
+    read(gemini_file())
+}
+
+/// Keeps `key` without what isn't part of one, or none when it is empty.
+pub fn keep_gemini(key: &mut String) {
+    key.retain(|c| c.is_ascii_graphic());
+    if key.is_empty() {
+        gemini_file().map(std::fs::remove_file);
+    } else {
+        seal(gemini_file(), key);
     }
 }
 
@@ -219,16 +246,10 @@ fn dpapi(data: &[u8], seal: bool) -> Option<Vec<u8>> {
     }
 }
 
-/// As it is: the browser that signed in has the same cookies beside it, and keeps them in the clear.
-#[cfg(target_os = "linux")]
+/// As it is, in a file only this user can read: the browser that signed in has the same cookies beside it, and keeps them in the clear.
+#[cfg(not(windows))]
 fn dpapi(data: &[u8], _: bool) -> Option<Vec<u8>> {
     Some(data.to_vec())
-}
-
-/// Elsewhere there is no sign-in window yet, so nothing to keep.
-#[cfg(not(any(windows, target_os = "linux")))]
-fn dpapi(_: &[u8], _: bool) -> Option<Vec<u8>> {
-    None
 }
 
 #[cfg(test)]

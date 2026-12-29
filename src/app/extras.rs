@@ -177,8 +177,8 @@ impl App {
             _ => (false, 0),
         };
         let mut copied = None;
-        let open = Popup::context_menu(resp).show(|ui| {
-            if ui.selectable_label(looped, tr("Loop")).clicked()
+        let open = Popup::context_menu(resp).style(glass::menu_on_video(&self.ctx)).show_menu(|ui| {
+            if glass::menu_option(ui, looped, tr("Loop")).clicked()
                 && let Some(Ok(p)) = &self.player
             {
                 p.set_loop(!looped);
@@ -190,7 +190,7 @@ impl App {
             if ui.button(tr("Copy link at current time")).clicked() {
                 copied = Some(format!("{url}?t={at}"));
             }
-            if ui.selectable_label(self.stats, tr("Stats for nerds")).clicked() {
+            if glass::menu_option(ui, self.stats, tr("Stats for nerds")).clicked() {
                 self.stats = !self.stats;
             }
         });

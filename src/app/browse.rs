@@ -168,6 +168,14 @@ impl App {
         match got {
             Ok(Got::Channel(mut c)) => {
                 let page = std::mem::take(&mut c.page);
+                if self.settings.hide_shorts {
+                    if let Some(i) = c.tabs.iter().position(|t| t.0 == "Shorts") {
+                        c.tabs.remove(i);
+                        c.tab -= usize::from(c.tab > i);
+                    }
+                    c.shelves.iter_mut().for_each(|s| s.items.retain(|v| !v.is_short()));
+                    c.shelves.retain(|s| !s.items.is_empty());
+                }
                 // Few channels lay out a Home; the others show their videos there.
                 let next = (c.tabs.get(c.tab).is_some_and(|t| t.0 == "Home") && c.shelves.is_empty() && page.items.is_empty()).then_some(c.tab + 1).filter(|i| *i < c.tabs.len());
                 self.list.channel = Some(c);
@@ -357,7 +365,7 @@ impl App {
                 if app.chip == FOR_YOU {
                     let ppp = ui.ctx().pixels_per_point();
                     // Without the ones YouTube has no picture of any more: they don't play either.
-                    let lately: Vec<_> = app.history.iter().filter(|v| !covers::missing(&v.thumb_at(row_pic(LATELY_H).x * ppp).0)).take(12).collect();
+                    let lately: Vec<_> = app.history.iter().filter(|v| !(app.settings.hide_shorts && v.is_short()) && !covers::missing(&v.thumb_at(row_pic(LATELY_H).x * ppp).0)).take(12).collect();
                     let w = columns(ui.available_width(), glass::tune().card).1;
                     strip(ui, &g, "lately", "Watched lately", false, lately.len().div_ceil(2), w, 136.0, |ui, i| {
                         ui.vertical(|ui| {
@@ -433,9 +441,11 @@ impl App {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(84.0, 30.0), Sense::hover());
                         ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(14.0), g.weak);
+                        let mut on: Vec<usize> = (0..options.len()).collect();
+                        on.retain(|o| options[*o].0 != "Shorts" || !app.settings.hide_shorts);
                         sideways(name).show(ui, |ui| {
-                            if let Some(p) = words(ui, &g, &options.iter().map(|o| o.0).collect::<Vec<_>>(), f.0[i]) {
-                                f.0[i] = p;
+                            if let Some(p) = words(ui, &g, &on.iter().map(|o| options[*o].0).collect::<Vec<_>>(), on.iter().position(|o| *o == f.0[i]).unwrap_or(0)) {
+                                f.0[i] = on[p];
                             }
                         });
                     });
@@ -603,7 +613,7 @@ impl App {
                     sort = words(ui, &g, &sorts, app.list.sort);
                 }
                 ui.add_space(20.0);
-                if app.list.found {
+                if app.list.found && !app.settings.hide_shorts {
                     only_track(ui, &mut app.only);
                 }
                 if let Some(i) = go {
@@ -765,6 +775,24 @@ impl App {
             });
             setting(ui, g, "Skip sponsors", "Sponsors, self promotion and subscribe reminders, with SponsorBlock (sponsor.ajay.app)", 48.0, |ui| {
                 g.switch(ui, &mut self.settings.sponsorblock, "Skip sponsors");
+            });
+            setting(ui, g, "Hide Shorts", "Not on Home, in Subscriptions, search, channels or Up next. A link to one opens as a normal video", 48.0, |ui| {
+                let was = self.settings.hide_shorts;
+                g.switch(ui, &mut self.settings.hide_shorts, "Hide Shorts");
+                if self.settings.hide_shorts != was {
+                    self.shorts_hidden();
+                }
+            });
+        });
+        section(ui, g, "Ask about this video", |ui| {
+            setting(ui, g, "Ask button", "A sparkle next to Copy link: Gemini answers questions about the video", 48.0, |ui| {
+                g.switch(ui, &mut self.settings.ask, "Ask button");
+            });
+            setting(ui, g, "Gemini API key", "Google gets it with your questions and the video's title, description and transcript, or its link", 240.0, |ui| {
+                let field = TextEdit::singleline(&mut self.gemini).password(true).hint_text(tr("Paste your Gemini API key")).desired_width(220.0);
+                if ui.add(field).changed() {
+                    crate::session::keep_gemini(&mut self.gemini);
+                }
             });
         });
         section(ui, g, "When a video ends", |ui| {

@@ -9,6 +9,7 @@ mod lang;
 mod loader;
 mod lounge;
 mod mpv;
+mod pane;
 mod report;
 mod session;
 #[cfg(any(windows, target_os = "linux"))]

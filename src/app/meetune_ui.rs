@@ -62,7 +62,7 @@ fn song_menu(ui: &mut Ui, g: &Glass, s: &Song, resp: &egui::Response, dots: Rect
     if resp.contains_pointer() || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more)) {
         paint_icon(ui, icon::MORE, dots.center(), 20.0, g.weak);
     }
-    egui::Popup::menu(&more).show(|ui| {
+    egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
         if at.is_none() {
             if ui.button(tr("Play next")).clicked() {
                 acts.push(Act::Queue(s.clone(), true));

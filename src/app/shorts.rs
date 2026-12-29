@@ -30,6 +30,8 @@ pub(super) struct Feed {
     /// Of the request out.
     key: u64,
     comments: bool,
+    /// Gemini has the comments' place.
+    pub(super) ask: bool,
     /// Where the comments are: the wheel scrolls them there.
     panel: Option<Rect>,
     pointer: Option<egui::Pos2>,
@@ -175,6 +177,19 @@ impl App {
         self.feed = Feed { comments: self.feed.comments, ..Default::default() };
     }
 
+    /// The setting that hides them was turned on or off: the lists come again, with or without.
+    pub(super) fn shorts_hidden(&mut self) {
+        self.forget_shorts();
+        self.kept.clear();
+        self.list_page = None;
+        if self.settings.hide_shorts {
+            if self.list.filters.shorts() {
+                self.list.filters.0[0] = 0;
+            }
+            self.watches.values_mut().flatten().for_each(|w| w.related.retain(|v| !v.is_short()));
+        }
+    }
+
     /// Keeps the feed ahead of the page on show, and the next Shorts ready to play.
     pub(super) fn follow_shorts(&mut self) {
         let first = self.feed.fresh().next().map(browse::plain);
@@ -205,7 +220,7 @@ impl App {
                 }
                 feed && after.len() < AHEAD
             }
-            Some(Page::Home) => !self.list.items.is_empty() && self.feed.fresh().count() < AHEAD,
+            Some(Page::Home) => !self.settings.hide_shorts && !self.list.items.is_empty() && self.feed.fresh().count() < AHEAD,
             _ => false,
         };
         if more && !self.feed.loading && !self.feed.stopped() {
@@ -378,7 +393,8 @@ impl App {
         let g = Glass::of(ui);
         let area = page_area(ui);
         let mut stage = area;
-        self.feed.panel = self.feed.comments.then(|| {
+        self.feed.ask &= self.settings.ask;
+        self.feed.panel = (self.feed.comments || self.feed.ask).then(|| {
             // Narrower in a small window, so the video stays as tall as it is.
             let w = (area.width() - area.height() * 9.0 / 16.0 - COLUMN - 12.0 - 2.0 * GAP).clamp(240.0, watch::SIDE_W);
             let (left, right) = area.split_left_right_at_x(area.right() - w);
@@ -409,7 +425,15 @@ impl App {
             self.short_info(ui, v, left.with_max_x(left.right().min(left.left() + 340.0)), true);
         }
         if let Some(panel) = self.feed.panel {
-            self.short_comments(ui, v, panel.with_max_x(panel.right() - 12.0), beside);
+            let panel = panel.with_max_x(panel.right() - 12.0);
+            if self.feed.ask {
+                let ui = &mut ui.new_child(UiBuilder::new().id_salt("short-ask").max_rect(panel));
+                self.feed.ask = !self.ask_head(ui, &v.id);
+                ui.add_space(12.0);
+                self.ask_view(ui, v, f32::INFINITY);
+            } else {
+                self.short_comments(ui, v, panel, beside);
+            }
         }
         if step != 0 {
             self.short_step(step);
@@ -468,8 +492,9 @@ impl App {
     fn short_actions(&mut self, ui: &mut Ui, v: &Video, column: Rect) {
         let g = Glass::of(ui);
         // Where they are packed close, without their labels.
-        let each = (column.height() / 4.0).min(ACTION);
-        let mut top = column.bottom() - 4.0 * each;
+        let n = if self.settings.ask { 5.0 } else { 4.0 };
+        let each = (column.height() / n).min(ACTION);
+        let mut top = column.bottom() - n * each;
         let mut action = |icon, tip: &str, label: &str, id: &str| {
             let r = Rect::from_min_size(pos2(column.center().x - 22.0, top), vec2(44.0, 44.0));
             if each > 62.0 {
@@ -488,13 +513,18 @@ impl App {
             "" => self.watches.get(&v.id).and_then(|w| w.as_ref().ok()).map_or("", |w| &w.comment_count),
             n => n,
         };
-        let comments = action(icon::COMMENT, if self.feed.comments { "Hide comments" } else { "Comments" }, if count.is_empty() { "Comments" } else { count }, "comments");
+        let comments = action(icon::COMMENT, if self.feed.comments && !self.feed.ask { "Hide comments" } else { "Comments" }, if count.is_empty() { "Comments" } else { count }, "comments");
         let share = action(icon::SHARE, "Copy link", "Share", "share");
+        let ask = self.settings.ask && action(icon::ASK, "Ask about this video", "Ask", "ask").clicked();
         if account::CAN_SIGN_IN && (like.clicked() || dislike.clicked()) {
             self.rate(&v.id, like.clicked());
         }
         if comments.clicked() {
-            self.feed.comments = !self.feed.comments;
+            self.feed.comments = self.feed.ask || !self.feed.comments;
+            self.feed.ask = false;
+        }
+        if ask {
+            self.feed.ask = !self.feed.ask;
         }
         self.panel.copy_link(&share, format!("https://www.youtube.com/shorts/{}", v.id));
     }
@@ -700,6 +730,47 @@ mod tests {
         app.streams.insert("old".into(), (std::time::Instant::now(), Ok(s)));
         app.pump();
         assert!(matches!(app.page(), Page::Short(v) if v.id == "old"));
+    }
+
+    #[test]
+    fn hidden_they_are_nowhere_but_in_the_users_own_lists() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let v = |id: &str, kind, short| Video { id: id.into(), kind, short, ..Default::default() };
+        let mix = || vec![v("a", Kind::Video, false), v("s", Kind::Short, false), v("t", Kind::Video, true)];
+        app.watches.insert("w".into(), Ok(yt::Watch { related: mix(), ..Default::default() }));
+        app.feed.items = mix();
+        app.list.filters.0[0] = 2;
+        app.settings.hide_shorts = true;
+        app.shorts_hidden();
+        assert!(app.feed.items.is_empty() && !app.list.filters.shorts() && app.watches["w"].as_ref().unwrap().related.len() == 1);
+        for (page, left) in [(Page::Home, 1), (Page::Search("q".into()), 1), (Page::Feed("Subscriptions", "FEsubscriptions"), 1), (Page::Feed("History", "FEhistory"), 3), (Page::Playlist { id: "p".into(), title: String::new() }, 3)] {
+            app.list.browse = !matches!(page, Page::Search(_));
+            app.list_page = Some(page);
+            app.append(yt::Page { items: mix(), cont: None }, false);
+            assert!(app.list.items.len() == left && app.list.shorts.items.is_empty() && app.feed.items.is_empty());
+        }
+        // A channel has neither their tab nor their shelf.
+        app.list_page = Some(Page::Channel { id: "c".into(), name: String::new() });
+        let tab = |n: &str| (n.to_owned(), String::new());
+        let shelf = |items| Shelf { items, ..Default::default() };
+        let c = crate::yt_browse::Channel { tabs: vec![tab("Home"), tab("Shorts"), tab("Videos")], tab: 2, shelves: vec![shelf(mix()), shelf(mix().split_off(1))], ..Default::default() };
+        app.got(Ok(browse::Got::Channel(c)));
+        let c = app.list.channel.as_ref().unwrap();
+        assert!(c.tabs.len() == 2 && c.tabs[c.tab].0 == "Videos" && c.shelves.len() == 1 && c.shelves[0].items.len() == 1);
+        // A link to one is a video, and stays one when its streams say what it is.
+        let s = yt::Streams { videos: vec![], audio: vec![], captions: vec![], hls: None, short: true };
+        app.streams.insert("aqz-KE-bpKQ".into(), (std::time::Instant::now(), Ok(s)));
+        app.open(linked("youtube.com/shorts/aqz-KE-bpKQ").unwrap());
+        for _ in 0..2 {
+            app.pump();
+            assert!(matches!(app.page(), Page::Watch(v) if v.id == "aqz-KE-bpKQ"));
+        }
+        // Shown again: the lists come anew.
+        app.settings.hide_shorts = false;
+        app.shorts_hidden();
+        assert!(app.list_page.is_none());
     }
 
     #[test]

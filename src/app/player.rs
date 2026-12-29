@@ -308,37 +308,38 @@ impl App {
         }
         let gear = tool(ui, next(TOOL), icon::SETTINGS, "gear", "Settings", false);
         used(&gear);
-        let menu = egui::Popup::menu(&gear).align(egui::RectAlign::TOP_END).gap(EDGE).show(|ui| {
+        let menu = egui::Popup::menu(&gear).style(glass::menu_on_video(ui.ctx())).align(egui::RectAlign::TOP_END).gap(EDGE).show_menu(|ui| {
+            let g = glass::of(true);
             let heights = streams.map(|s| s.heights()).unwrap_or_default();
             if !heights.is_empty() {
-                ui.menu_button(trf!("Quality    {}", quality_label(playing.height)), |ui| {
+                g.menu_flyout(ui, icon::QUALITY, &trf!("Quality    {}", quality_label(playing.height)), |ui| {
                     for h in heights {
-                        if ui.selectable_label(playing.height == h, quality_label(h)).clicked() && playing.height != h {
+                        if glass::menu_option(ui, playing.height == h, quality_label(h)).clicked() && playing.height != h {
                             acts.push(Act::Height(h));
                         }
                     }
                 });
             }
             // Neither has a page around the video to light.
-            if is_short || !(self.settings.cinema || self.fullscreen) {
-                ui.checkbox(&mut self.settings.ambient, tr("Ambient mode"));
+            if (is_short || !(self.settings.cinema || self.fullscreen)) && g.menu_switch(ui, icon::GLOW, tr("Ambient mode"), self.settings.ambient).clicked() {
+                self.settings.ambient = !self.settings.ambient;
             }
-            ui.menu_button(trf!("Speed    {}x", self.settings.speed), |ui| {
+            g.menu_flyout(ui, icon::SPEED, &trf!("Speed    {}x", self.settings.speed), |ui| {
                 for s in SPEEDS {
-                    if ui.selectable_label(self.settings.speed == s, format!("{s}x")).clicked() {
+                    if glass::menu_option(ui, self.settings.speed == s, format!("{s}x")).clicked() {
                         acts.push(Act::Speed(s));
                     }
                 }
             });
             if let Some(s) = streams.filter(|_| captions) {
                 let picked = pick_caption(s, &self.settings.caption).filter(|_| self.settings.captions).map(|c| c.name.as_str());
-                ui.menu_button(trf!("Captions    {}", picked.unwrap_or(tr("Off"))), |ui| {
+                g.menu_flyout(ui, icon::CC, &trf!("Captions    {}", picked.unwrap_or(tr("Off"))), |ui| {
                     egui::ScrollArea::vertical().max_height((rect.height() - 120.0).clamp(120.0, 420.0)).show(ui, |ui| {
-                        if ui.selectable_label(picked.is_none(), tr("Off")).clicked() && picked.is_some() {
+                        if glass::menu_option(ui, picked.is_none(), tr("Off")).clicked() && picked.is_some() {
                             acts.push(Act::Captions);
                         }
                         for c in &s.captions {
-                            if ui.selectable_label(picked == Some(&c.name), &c.name).clicked() {
+                            if glass::menu_option(ui, picked == Some(&c.name), &c.name).clicked() {
                                 acts.push(Act::Caption(c.name.clone()));
                             }
                         }
@@ -350,8 +351,8 @@ impl App {
                 Some(extras::Sleep::EndOfVideo) => tr("End of video").to_owned(),
                 None => tr("Off").to_owned(),
             };
-            ui.menu_button(trf!("Sleep timer    {}", left), |ui| {
-                if ui.selectable_label(self.sleep.is_none(), tr("Off")).clicked() {
+            g.menu_flyout(ui, icon::MOON, &trf!("Sleep timer    {}", left), |ui| {
+                if glass::menu_option(ui, self.sleep.is_none(), tr("Off")).clicked() {
                     acts.push(Act::Sleep(None));
                 }
                 for m in [10, 15, 20, 30, 45, 60] {
@@ -359,18 +360,18 @@ impl App {
                         acts.push(Act::Sleep(Some(extras::Sleep::At(Instant::now() + Duration::from_secs(m * 60)))));
                     }
                 }
-                if ui.selectable_label(self.sleep == Some(extras::Sleep::EndOfVideo), tr("End of video")).clicked() {
+                if glass::menu_option(ui, self.sleep == Some(extras::Sleep::EndOfVideo), tr("End of video")).clicked() {
                     acts.push(Act::Sleep(Some(extras::Sleep::EndOfVideo)));
                 }
             });
             let looped = matches!(&self.player, Some(Ok(p)) if p.looped());
-            if ui.selectable_label(looped, tr("Loop")).clicked() {
+            if g.menu_switch(ui, icon::REPEAT, tr("Loop"), looped).clicked() {
                 acts.push(Act::Loop(!looped));
             }
-            if ui.button(tr("Picture in picture    P")).clicked() {
+            if ui.add(g.menu_row(icon::MINI, tr("Picture in picture    P"))).clicked() {
                 acts.push(Act::Pip);
             }
-            if ui.button(tr("Sound")).clicked() {
+            if ui.add(g.menu_row(icon::VOLUME, tr("Sound"))).clicked() {
                 acts.push(Act::Sound);
             }
         });

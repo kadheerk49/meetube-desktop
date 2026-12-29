@@ -350,7 +350,7 @@ impl App {
             ui.label(RichText::new(trf!("{} Comments", p.count).trim_start()).font(glass::bold(20.0)).color(g.text));
             if p.sorts[1].is_some() {
                 let resp = word(ui, g, Some((icon::SORT, true)), "Sort by");
-                egui::Popup::menu(&resp).width(340.0).show(|ui| {
+                egui::Popup::menu(&resp).width(340.0).style(glass::menu).show_menu(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (newest, name, what) in [(false, "Top", "Show featured comments"), (true, "Newest", "Show recent comments, including potential spam")] {
                         let on = p.newest == newest;
@@ -518,7 +518,7 @@ impl Rows<'_> {
         g.state(ui.painter(), rect, 18.0, g.text, &more);
         let lit = ui.rect_contains_pointer(row) || more.has_focus() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
         paint_icon(ui, icon::MORE, rect.center(), 20.0, if lit { g.text } else { g.weak });
-        egui::Popup::menu(&more).show(|ui| {
+        egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
             if !c.channel_id.is_empty() && ui.button(tr("Open channel")).clicked() {
                 self.acts.push(Act::Go(Go::Channel { id: c.channel_id.clone(), name: c.author.trim_start_matches('@').to_owned() }));
             }

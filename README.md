@@ -84,15 +84,16 @@ The app offers each new version, betas too. They are also on the releases page a
 | Home | Watched lately, For you (what your recent videos suggest), and topic chips |
 | Search | Suggestions, recent searches, voice (on Windows), filters; a pasted YouTube link opens its video, channel or playlist |
 | Watch page | Up next, comments with replies, chapters, a transcript that follows the video, live chat to read |
+| Ask about this video | Gemini answers questions about the video with your own free API key, and the times in its answers jump to that moment |
 | Player | GPU decoding through libmpv: H.264, VP9 and AV1 up to 4K; chapters and previews on the seek bar, queue, speed, captions, loop, sleep timer, full screen, cinema mode; goes on where you left off |
 | Mini player | Keeps playing in a corner while you browse, or in a small window on top of the others |
-| Shorts, playlists, channels | Shorts in a standing player; playlists with Play all and Shuffle; every channel tab, and channels pinned to the sidebar |
+| Shorts, playlists, channels | Shorts in a standing player, or none at all (Settings, Playback, Hide Shorts); playlists with Play all and Shuffle; every channel tab, and channels pinned to the sidebar |
 | MeeTune | YouTube Music in the same window: its Home, search, library, radio, queue and lyrics in time, with player, cover and lyrics styles to pick from; a song goes on in a small pill when you switch back |
 | Phone | Link MeeTube or YouTube on your phone with a code, send videos here and control them from there |
 | Sound | Equalizer, headphone correction, volume boost, stable volume, spatial sound, balance, pitch, audio tracks, audio only, output device |
 | Glow | The window takes the colours of the video under the pointer, and of the one playing |
 | Downloads | Keep a video as an MP4 in the quality you pick, up to 8K, or only its sound as M4A or MP3 (64 to 320 kbps); it plays from the Downloads page without internet |
-| Look | Light, dark, pure black or the system's theme; any accent, loading spinner, window icon, font, corners and card size |
+| Look | Light, dark, pure black or the system's theme; any accent, loading spinner, window icon, font, corners and card size; menus in liquid glass, frosted, tinted, see-through, solid or AMOLED, as transparent and soft as you like |
 | Account (Windows) | Your Home, subscriptions, likes, history and Watch later, once signed in; without, they stay on this computer |
 | Languages | English and 17 more; follows your computer, or pick one in Settings |
 | SponsorBlock | Skips sponsors, self promotion and subscribe reminders, marked on the seek bar |
@@ -137,6 +138,7 @@ Sign in opens Google's own page in a separate window. The app never sees your pa
 
 - `app.ron`: settings, history and Watch later (`app.ron.bak`: the same, as of the last start).
 - `session` and `browser`: the YouTube session and the browser that renews it, while signed in.
+- `gemini`: your Gemini API key, once you paste one, kept as the session is; `ask`: the chats you save.
 - `screen`: what linked phones find this app by, once you link one.
 - `meetube.log` and `meetube.old.log`: errors and which videos played, for this run and the one before. Links in it are cut to the site's name.
 
@@ -146,6 +148,7 @@ Uninstalling leaves that folder; delete it to remove everything.
 
 - **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a video loads it ahead, and For you asks about the last four videos in your history. A linked phone reaches the app through YouTube's own service for TVs.
 - **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech recognition the sound goes to Microsoft. It listens only from the microphone button until you stop speaking or cancel. MeeTube never records or keeps the sound.
+- **Gemini** (Google): only once you paste your own API key, and only for a video you open Ask on: the key, your questions, and the video's title, description and transcript, or its link. Off with Settings, Playback, Ask button.
 - **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Playback, Skip sponsors.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.
 - **LRCLIB** (lrclib.net): the title and artist of a song when you open its lyrics.
