@@ -223,7 +223,7 @@ impl App {
             id: local.clone(),
             author: me.map_or("You", |a| if a.handle.is_empty() { &a.name } else { &a.handle }).to_owned(),
             avatar: me.map(|a| a.avatar.clone()).unwrap_or_default(),
-            text: Rich { text: text.clone(), links: Vec::new() },
+            text: Rich { text: text.clone(), links: Vec::new() }.with_web_links(),
             time: "Just now".to_owned(),
             ..Default::default()
         };
@@ -618,6 +618,58 @@ mod tests {
         assert_eq!(p.replies["a"].items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["real"]);
         assert_eq!((p.comments.items[0].reply_count.as_str(), p.wide.drafts["a"].as_str()), ("2", "Hi"));
         assert_eq!(add("1.2K", 1), "1.2K");
+    }
+
+    #[test]
+    fn watch_text_copies_on_drag_and_opens_links_on_click() {
+        use egui::{Event, OutputCommand};
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        let ctx = app.ctx.clone();
+        let video = Video { id: "v".into(), ..Default::default() };
+        let url = "https://example.org/a/long/path/that/wraps/across/lines/and/ends/here";
+        let text = format!("😀 See {url}");
+        let rich = Rich { text: text.clone(), links: Vec::new() }.with_web_links();
+        let mut watch = Watch { comments: Some("first".into()), ..Default::default() };
+        watch.extra.description = rich.clone();
+        app.watches.insert(video.id.clone(), Ok(watch));
+        app.panel_for(&video.id);
+        app.panel.comments.items.push(Comment { text: rich, ..comment("c") });
+        for view in ["description", "side", "theater"] {
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    ui.set_width(400.0);
+                    egui::ScrollArea::vertical().show(ui, |ui| match view {
+                        "description" => app.description(ui, &video.id),
+                        "side" => app.comments_view(ui, &video),
+                        _ => app.wide_comments(ui, &video, false),
+                    });
+                });
+                out.textures_delta.clear();
+                out
+            };
+            let out = frame(vec![]);
+            let label = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t),
+                _ => None,
+            }).unwrap();
+            let rows = &label.galley.rows;
+            assert!(rows.len() > 1 && !label.galley.elided);
+            let last = rows.last().unwrap();
+            let start = label.pos + rows[0].rect().left_center().to_vec2() + vec2(1.0, 0.0);
+            let end = label.pos + last.rect().right_center().to_vec2() - vec2(1.0, 0.0);
+            let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(vec![Event::PointerMoved(start), button(start, true)]);
+            frame(vec![Event::PointerMoved(end)]);
+            let released = frame(vec![button(end, false)]);
+            assert!(!released.platform_output.commands.iter().any(|c| matches!(c, OutputCommand::OpenUrl(_))));
+            let copied = frame(vec![Event::Copy]);
+            assert!(copied.platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(t) if t == &text)), "copy in {view}");
+            frame(vec![button(end, true)]);
+            let clicked = frame(vec![button(end, false)]);
+            assert!(clicked.platform_output.commands.iter().any(|c| matches!(c, OutputCommand::OpenUrl(u) if u.url == url)), "click in view {view}");
+        }
     }
 
     /// Scrolled down and up again, everything stays where it was: nothing in sight jumps.

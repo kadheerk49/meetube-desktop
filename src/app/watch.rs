@@ -992,7 +992,7 @@ fn rich(ui: &mut Ui, r: &Rich, size: f32, rows: usize) -> (Option<Go>, bool) {
     }
     job.append(&r.text[end..], 0.0, egui::TextFormat::simple(font, g.text));
     job.wrap.max_rows = rows;
-    linked(ui, job, &r.text, &r.links, size)
+    linked(ui, job, &r.text, &r.links)
 }
 
 fn link_ink(g: &Glass) -> Color32 {
@@ -1000,17 +1000,29 @@ fn link_ink(g: &Glass) -> Color32 {
 }
 
 /// `text` as `job` has it, to select, and to click where `links` are.
-fn linked(ui: &mut Ui, job: LayoutJob, text: &str, links: &[(std::ops::Range<usize>, Go)], size: f32) -> (Option<Go>, bool) {
+fn linked(ui: &mut Ui, job: LayoutJob, text: &str, links: &[(std::ops::Range<usize>, Go)]) -> (Option<Go>, bool) {
     let g = Glass::of(ui);
     let (pos, galley, resp) = egui::Label::new(job).selectable(true).layout_in_ui(ui);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     let cut = galley.elided;
-    let over = resp.interact_pointer_pos().or(resp.hover_pos()).and_then(|p| {
-        let c = galley.cursor_from_pos(p - pos);
-        // Past the end of a line it gives the line's last letter.
-        let near = galley.pos_from_cursor(c).expand2(vec2(size, 4.0)).contains(p - pos.to_vec2());
-        let i = text.char_indices().nth(c.index.0).map_or(text.len(), |(i, _)| i);
-        links.iter().find(|(at, _)| near && at.contains(&i))
+    let over = resp.interact_pointer_pos().or(resp.hover_pos()).filter(|_| !links.is_empty()).and_then(|p| {
+        // A text cursor rounds to the next letter on the right half of a glyph.
+        // Hit the glyph itself, excluding blank space and the truncation mark.
+        let p = p - pos.to_vec2();
+        let mut start = 0;
+        for (i, row) in galley.rows.iter().enumerate() {
+            if row.rect().contains(p) {
+                let x = p.x - row.pos.x;
+                let col = row.glyphs.iter().position(|g| (g.pos.x..g.max_x()).contains(&x))?;
+                if cut && i + 1 == galley.rows.len() && col + 1 == row.glyphs.len() {
+                    return None;
+                }
+                let (byte, _) = text.char_indices().nth(start + col)?;
+                return links.iter().find(|(at, _)| at.contains(&byte));
+            }
+            start += row.char_count_including_newline().0;
+        }
+        None
     });
     egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, pos, galley, g.text, egui::Stroke::NONE);
     if over.is_some() {
