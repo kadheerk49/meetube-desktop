@@ -36,6 +36,8 @@ mod meetune_look;
 mod meetune_more;
 mod meetune_theme;
 mod meetune_ui;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod player;
 mod queue;
 mod remote;
@@ -122,6 +124,8 @@ enum Msg {
     /// A media key, or a button in Windows' own panel.
     #[cfg(windows)]
     Key(windows::Media::SystemMediaTransportControlsButton),
+    #[cfg(target_os = "linux")]
+    Media(mpris::Command),
     /// The download of this number is done: how large its file is.
     Kept(u64, anyhow::Result<u64>),
     /// Its installer, downloaded.
@@ -347,6 +351,8 @@ pub struct App {
     spare: Option<shorts::Spare>,
     preview: Option<browse::Preview>,
     remote: remote::Remote,
+    #[cfg(target_os = "linux")]
+    mpris: Option<mpris::Service>,
     downloads: downloads::Downloads,
     tune: meetune::MeeTune,
 }
@@ -441,6 +447,8 @@ impl App {
             spare: None,
             preview: None,
             remote: Default::default(),
+            #[cfg(target_os = "linux")]
+            mpris: None,
             downloads: downloads::Downloads::new(get("downloads").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()),
             update: None,
             updating: false,
@@ -459,6 +467,8 @@ impl App {
         if !cfg!(test) {
             app.check_update(false);
             app.wait_for_phones();
+            #[cfg(target_os = "linux")]
+            app.start_mpris();
         }
         app.apply_look();
         app.apply_fonts();
@@ -861,6 +871,8 @@ impl App {
                 Msg::Phone(c) => self.obey_phone(c),
                 #[cfg(windows)]
                 Msg::Key(b) => self.media_key(b),
+                #[cfg(target_os = "linux")]
+                Msg::Media(c) => self.media_command(c),
                 Msg::Kept(key, done) => self.kept(key, done),
                 Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
@@ -1476,6 +1488,8 @@ impl eframe::App for App {
         self.tell_phones();
         #[cfg(windows)]
         self.tell_windows(frame);
+        #[cfg(target_os = "linux")]
+        self.update_mpris();
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
