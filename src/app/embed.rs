@@ -1,5 +1,6 @@
 //! YouTube's own embedded player, for the few videos it lets nothing else play (children's, mostly):
-//! a private web view laid over the place of the picture.
+//! a private web view laid over the place of the picture. And for the ones it wants a sign in for: the
+//! player is signed in as the app is, which no other client that has plain addresses can be.
 
 use super::*;
 use std::sync::Mutex;
@@ -37,7 +38,8 @@ pub(super) struct Embed {
 }
 
 impl Embed {
-    fn new(ctx: &egui::Context, frame: &eframe::Frame, id: &str, muted: bool) -> anyhow::Result<Self> {
+    /// `cookies`: the account's, if it is to be signed in.
+    fn new(ctx: &egui::Context, frame: &eframe::Frame, id: &str, muted: bool, cookies: &[(String, String)]) -> anyhow::Result<Self> {
         let mut context = WebContext::new(Some(std::env::temp_dir().join("meetube-player")));
         let said = Arc::new(Mutex::new(Vec::new()));
         let page = PAGE.replace("{id}", id).replace("{mute}", if muted { "1" } else { "0" });
@@ -69,6 +71,13 @@ impl Embed {
                 }
             })
             .build_as_child(frame)?;
+        // Before the page asks for anything: it is answered from this thread. Gone with the window, as it is a private one.
+        for (name, value) in cookies {
+            let c = wry::cookie::Cookie::build((name.as_str(), value.as_str())).domain(".youtube.com").path("/").secure(true).same_site(wry::cookie::SameSite::None);
+            if let Err(e) = web.set_cookie(&c.build()) {
+                log::warn!("the embedded player's {name}: {e}");
+            }
+        }
         Ok(Self { web, _context: context, said, at: None })
     }
 }
@@ -81,7 +90,9 @@ impl App {
             return;
         };
         if !matches!(&self.embed, Some((i, _)) if *i == id) {
-            let made = Embed::new(ctx, frame, &id, self.settings.muted);
+            let asks = matches!(self.streams.get(&id), Some((_, Err(e))) if e.contains("Sign in"));
+            let cookies = if asks { self.yt.session.cookies() } else { Vec::new() };
+            let made = Embed::new(ctx, frame, &id, self.settings.muted, &cookies);
             self.embed = Some((id, made.inspect_err(|e| log::warn!("the embedded player: {e:#}")).ok()));
         }
         let Some((_, Some(e))) = &mut self.embed else { return };

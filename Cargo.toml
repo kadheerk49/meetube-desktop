@@ -45,7 +45,7 @@ winit = "0.30"
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30", default-features = false }
-windows = { version = "0.62", features = ["Devices_Enumeration", "Globalization", "Media_SpeechRecognition", "Storage", "System_UserProfile"] }
+windows = { version = "0.62", features = ["Devices_Enumeration", "Globalization", "Media_SpeechRecognition", "Storage_Streams", "System_UserProfile", "Win32_Foundation", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = ["Win32_UI_Controls_Dialogs"] }
 wry = { version = "0.58", default-features = false }
 

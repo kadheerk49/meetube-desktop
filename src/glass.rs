@@ -82,12 +82,53 @@ pub fn set_tune(t: Tune) {
     *TUNE.write().unwrap() = t;
 }
 
+/// A theme of MeeTune's while it has the window: what stands in for the colours and corners here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Dress {
+    pub glass: Glass,
+    pub radius: f32,
+    pub seek: Color32,
+    /// Along the played part of a line, from its start; none: `seek` all along.
+    pub gradient: Option<[Color32; 3]>,
+    /// How high a line is.
+    pub line: f32,
+    pub nav: Nav,
+    pub nav_radius: f32,
+}
+
+/// How the rail shows where one is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Nav {
+    Pill,
+    /// Only the ink is brighter.
+    Text,
+    /// A short bar in the accent beside it.
+    Bar,
+    /// The text's colour behind it, and the ground's on that.
+    Inverse,
+    Accent,
+}
+
+static THEME: RwLock<Option<Dress>> = RwLock::new(None);
+
+pub fn theme() -> Option<Dress> {
+    *THEME.read().unwrap()
+}
+
+/// `style` has to follow, if that changed it.
+pub fn set_theme(t: Option<Dress>) -> bool {
+    std::mem::replace(&mut *THEME.write().unwrap(), t) != t
+}
+
 pub fn radius() -> f32 {
-    tune().radius
+    theme().map_or_else(|| tune().radius, |t| t.radius)
 }
 
 /// The played part of the seek bar.
 pub fn seek() -> Color32 {
+    if let Some(t) = theme() {
+        return t.seek;
+    }
     tune().seek.map_or_else(accent, |[r, g, b]| Color32::from_rgb(r, g, b))
 }
 
@@ -102,12 +143,20 @@ pub fn set_accent(rgb: [u8; 3]) -> bool {
 }
 
 pub fn accent() -> Color32 {
+    if let Some(t) = theme() {
+        return t.glass.accent;
+    }
+    own_accent()
+}
+
+/// The accent whatever MeeTune's theme says.
+pub fn own_accent() -> Color32 {
     let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
     Color32::from_rgb(r, g, b)
 }
 
 /// The lightest touch of white that gets `INK` to 4.5:1 on `rgb`.
-fn readable(rgb: [u8; 3]) -> [u8; 3] {
+pub fn readable(rgb: [u8; 3]) -> [u8; 3] {
     let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
     let mut out = c;
     let mut t = 0.0;
@@ -241,7 +290,7 @@ pub fn bold(size: f32) -> FontId {
 }
 
 /// The colours of one theme.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Glass {
     pub dark: bool,
     pub base: Color32,
@@ -263,6 +312,14 @@ pub struct Glass {
 }
 
 pub fn of(dark: bool) -> Glass {
+    match theme() {
+        Some(t) if t.glass.dark == dark => t.glass,
+        _ => own(dark),
+    }
+}
+
+/// The app's own colours.
+pub fn own(dark: bool) -> Glass {
     let c = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
     let (w, k) = (Color32::from_white_alpha, Color32::from_black_alpha);
     if dark {

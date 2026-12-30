@@ -1,8 +1,11 @@
 //! What MeeTune looks like: its rail, its pages, the bar and the large player, and in MeeTube the pill.
 
-use super::meetune::{Act, LIBRARY, Repeat, Shown, View};
+use super::meetune::{Act, DOWNLOADS, LIBRARY, Repeat, Shown, View};
 use super::*;
+use crate::lyrics::Lyrics;
 use crate::yt_music::{Card, FILTERS, Head, Item, Shape, Shelf, Song};
+use super::meetune_look::Sung;
+use super::meetune_theme::Seek;
 use browse::{bone, picture, quiet_hover, strip};
 
 /// The bar with the song, and the room a page leaves for it.
@@ -20,7 +23,7 @@ struct Look {
 }
 
 /// One line of text from `at`, cut to `w`. Where it is.
-fn line(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, ink: Color32) -> Rect {
+pub(super) fn line(ui: &Ui, at: egui::Pos2, w: f32, text: &str, font: FontId, ink: Color32) -> Rect {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(w);
     let galley = ui.painter().layout_job(job);
@@ -43,7 +46,7 @@ fn page(id: &str, params: &str, title: &str) -> Act {
     Act::Open(View::Page { id: id.to_owned(), params: params.to_owned(), title: title.to_owned() })
 }
 
-fn cover(ui: &Ui, url: &str, rect: Rect, radius: u8) {
+pub(super) fn cover(ui: &Ui, url: &str, rect: Rect, radius: u8) {
     let uv = if url.is_empty() { browse::FULL_UV } else { shorts::cover(ui, url, rect) };
     if url.is_empty() {
         let g = Glass::of(ui);
@@ -52,6 +55,17 @@ fn cover(ui: &Ui, url: &str, rect: Rect, radius: u8) {
     } else {
         picture(ui, url, uv, rect, radius);
     }
+}
+
+/// The mark of an explicit song at `at`, if it is one. How much of the line it takes.
+fn explicit(ui: &Ui, g: &Glass, s: &Song, at: egui::Pos2) -> f32 {
+    if !s.explicit {
+        return 0.0;
+    }
+    let r = Rect::from_min_size(at + vec2(0.0, 1.0), vec2(15.0, 15.0));
+    ui.painter().rect_filled(r, 3.0, g.weak);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, "E", glass::semibold(10.0), g.base);
+    21.0
 }
 
 /// The dots at `dots` while `resp` is under the pointer, and a song's menu. `at`: its place in the queue;
@@ -79,6 +93,12 @@ fn song_menu(ui: &mut Ui, g: &Glass, s: &Song, resp: &egui::Response, dots: Rect
         }
         if !s.album_id.is_empty() && ui.button(tr("Go to album")).clicked() {
             acts.push(page(&s.album_id, "", ""));
+        }
+        if account::CAN_SIGN_IN && ui.button(tr("Save to playlist")).clicked() {
+            acts.push(Act::Save(vec![s.id.clone()], String::new()));
+        }
+        if ui.button(tr("Download")).clicked() {
+            acts.push(Act::Keep(vec![s.clone()]));
         }
         if ui.button(tr("Watch the video")).clicked() {
             acts.push(Act::Watch(s.clone()));
@@ -126,7 +146,8 @@ fn row(ui: &mut Ui, g: &Glass, s: &Song, w: f32, at: Option<usize>, look: &Look,
         ui.painter().galley(pos2(right + 4.0, rect.center().y - time.size().y / 2.0), time, g.weak);
     }
     line(ui, pos2(left, rect.top() + 11.0), right - left - 8.0, &s.title, glass::semibold(14.5), g.text);
-    if link(ui, g, resp.id.with("artist"), pos2(left, rect.top() + 32.0), right - left - 8.0, &s.artist, 13.0, !s.artist_id.is_empty()) {
+    let e = explicit(ui, g, s, pos2(left, rect.top() + 32.0));
+    if link(ui, g, resp.id.with("artist"), pos2(left + e, rect.top() + 32.0), right - left - 8.0 - e, &s.artist, 13.0, !s.artist_id.is_empty()) {
         acts.push(page(&s.artist_id, "", &s.artist));
     }
     let dots = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(36.0, 36.0));
@@ -193,7 +214,8 @@ fn card(ui: &mut Ui, g: &Glass, item: &Item, w: f32, pic_h: f32, look: &Look, ac
     let top = pic.bottom() + 10.0;
     let room = if let Item::Song(_) = item { w - 34.0 } else { w };
     line(ui, pos2(rect.left(), top), room, title, glass::semibold(14.5), g.text);
-    line(ui, pos2(rect.left(), top + 21.0), room, sub, FontId::proportional(13.0), g.weak);
+    let e = if let Item::Song(s) = item { explicit(ui, g, s, pos2(rect.left(), top + 21.0)) } else { 0.0 };
+    line(ui, pos2(rect.left() + e, top + 21.0), room - e, sub, FontId::proportional(13.0), g.weak);
     match item {
         Item::Song(s) => {
             if look.id == s.id {
@@ -370,6 +392,32 @@ fn head(ui: &mut Ui, g: &Glass, h: &Head, any: bool, songs: &impl Fn() -> Vec<So
     if !h.channel.is_empty() && g.tonal(&mut child, None, if h.subscribed { "Subscribed" } else { "Subscribe" }).clicked() {
         acts.push(Act::Subscribe(h.channel.clone(), !h.subscribed));
     }
+    if let Some(on) = h.saved.filter(|_| !h.own && !h.play.is_empty())
+        && g.icon_button(&mut child, if on { icon::BOOKMARK_FILL } else { icon::BOOKMARK }, 44.0, false, if on { "Remove from the library" } else { "Save to the library" }).clicked()
+    {
+        acts.push(Act::Collect(h.play.clone(), !on));
+    }
+    // ponytail: only once all of it is here, which for a long one takes scrolling to its end.
+    if any && all || h.own {
+        let more = g.icon_button(&mut child, icon::MORE, 44.0, false, "More options");
+        egui::Popup::menu(&more).style(glass::menu).show_menu(|ui| {
+            if any && all {
+                if account::CAN_SIGN_IN && ui.button(tr("Save to playlist")).clicked() {
+                    acts.push(Act::Save(songs().into_iter().map(|s| s.id).collect(), if h.own { String::new() } else { h.title.clone() }));
+                }
+                if ui.button(tr("Download all")).clicked() {
+                    acts.push(Act::Keep(songs()));
+                }
+            }
+            if h.own && !h.play.is_empty() {
+                for (text, delete) in [("Rename", false), ("Delete the playlist", true)] {
+                    if ui.button(tr(text)).clicked() {
+                        acts.push(Act::Edit(h.play.clone(), h.title.clone(), delete));
+                    }
+                }
+            }
+        });
+    }
     ui.add_space(24.0);
 }
 
@@ -411,8 +459,35 @@ fn slider(ui: &Ui, g: &Glass, rect: Rect, name: &str, at: f32, ink: Color32, kin
     (held, resp.drag_stopped() || resp.clicked())
 }
 
+/// Lets the queue's row `i`, which comes next, be dragged to another place `within` it. Where it would land, while it is held.
+fn drag_row(ui: &mut Ui, g: &Glass, w: f32, i: usize, within: std::ops::RangeInclusive<usize>, acts: &mut Vec<Act>) -> Option<f32> {
+    let rect = Rect::from_min_size(ui.next_widget_position(), vec2(w, ROW));
+    // Under the row, whose clicks stay its own.
+    let resp = ui.interact(rect, ui.scope_id().with("drag"), Sense::DRAG);
+    if !resp.dragged() && !resp.drag_stopped() {
+        return None;
+    }
+    let p = ui.ctx().pointer_interact_pos()?;
+    let to = (i as f32 + (p.y - rect.top()) / ROW).round().max(0.0) as usize;
+    let to = to.clamp(*within.start(), *within.end());
+    if resp.drag_stopped() {
+        acts.push(Act::Move(i, to));
+        return None;
+    }
+    ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 10.0, g.hov);
+    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    // Near an edge the list goes on.
+    let list = ui.clip_rect();
+    let by = (list.top() + 40.0 - p.y).max(0.0) - (p.y - list.bottom() + 120.0).max(0.0);
+    if by != 0.0 {
+        ui.scroll_with_delta(vec2(0.0, by.clamp(-60.0, 60.0) * 0.2));
+        ui.ctx().request_repaint();
+    }
+    Some(rect.top() + (to as f32 - i as f32) * ROW)
+}
+
 /// A button at `center`.
-fn button(ui: &mut Ui, g: &Glass, i: Icon, center: egui::Pos2, size: f32, on: bool, tip: &str) -> bool {
+pub(super) fn button(ui: &mut Ui, g: &Glass, i: Icon, center: egui::Pos2, size: f32, on: bool, tip: &str) -> bool {
     let rect = Rect::from_center_size(center, vec2(size, size));
     g.icon_button(&mut ui.new_child(UiBuilder::new().id_salt(tip).max_rect(rect)), i, size, on, tip).clicked()
 }
@@ -463,7 +538,7 @@ impl App {
         }
         self.tune_load(false);
         let (g, look, signed) = (Glass::of(ui), self.look(), self.signed_in());
-        let Some(v) = self.tune.views.pop() else { return };
+        let Some(mut v) = self.tune.views.pop() else { return };
         let mut acts = Vec::new();
         let out = egui::ScrollArea::vertical().id_salt(("tune", v.key)).auto_shrink(false).show(ui, |ui| {
             pad(ui, |ui| {
@@ -473,9 +548,9 @@ impl App {
                     ui.add_space(6.0);
                     self.tune_settings(ui, &g);
                 } else {
-                    view(ui, &g, &v, signed, &look, &mut acts);
+                    view(ui, &g, &mut v, signed, &look, &mut acts);
                 }
-                ui.add_space(BAR + 2.0 * GAP + 16.0);
+                ui.add_space(self.bar_room() + 16.0);
             });
         });
         let more = v.page.as_ref().is_some_and(|p| p.next.is_some()) && out.state.clamped_offset().y + out.inner_rect.height() * 2.0 > out.content_size.y;
@@ -486,34 +561,56 @@ impl App {
         self.tune_acts(acts);
     }
 
+    /// What the bar takes of the bottom of a page.
+    fn bar_room(&self) -> f32 {
+        self.tune.kept.skin.theme().map_or(BAR + 2.0 * GAP, |t| t.bar_height() + if t.floats() { 2.0 * GAP } else { GAP })
+    }
+
     /// The bar over the bottom of `area`: the song, its buttons, where it is and how loud.
     pub(super) fn tune_bar(&mut self, ctx: &egui::Context, area: Rect) {
         let Some(s) = self.tune.song().cloned() else { return };
         let (at, dur) = self.tune.clock();
         let loading = self.tune.playing && self.tune.player().is_none_or(|p| !p.loaded());
-        let w = (area.width() - 2.0 * PAD).min(1100.0);
         let skin = self.tune.kept.skin.clone();
-        let bar = Rect::from_min_size(pos2(area.center().x - w / 2.0, ctx.content_rect().bottom() - GAP - BAR), vec2(w, BAR));
+        let theme = skin.theme();
+        let theme = theme.as_deref();
+        let win = ctx.content_rect();
+        let floats = theme.is_none_or(|t| t.floats());
+        let (high, round) = theme.map_or((BAR, 18.0), |t| (t.bar_height(), t.bar_radius()));
+        // Docked, it is all along the bottom of the page.
+        let bar = if floats {
+            let w = (area.width() - 2.0 * PAD).min(theme.map_or(1100.0, |t| t.bar_width()));
+            Rect::from_min_size(pos2(area.center().x - w / 2.0, win.bottom() - GAP - high), vec2(w, high))
+        } else {
+            Rect::from_min_max(pos2(area.left(), win.bottom() - high), pos2(win.right(), win.bottom()))
+        };
+        let w = bar.width();
+        let seek_at = theme.map_or(Seek::Under, |t| t.seek_at());
         let mut acts = Vec::new();
         egui::Area::new(egui::Id::unique("tune-bar")).order(egui::Order::Middle).fixed_pos(bar.min).constrain(false).show(ctx, |ui| {
             let g = Glass::of(ui);
             // Clicks end here, but the keyboard has nothing to do with it.
             ui.allocate_rect(bar, Sense::CLICK);
-            if skin.style() != meetune_look::MINIMAL {
-                shadow(ui, &g, bar, 18.0);
+            if floats && (theme.is_some() || skin.style() != meetune_look::MINIMAL) {
+                shadow(ui, &g, bar, round);
             }
-            skin.ground(ui, &g, bar, 18.0);
+            skin.ground(ui, &g, bar, round);
             let mid = bar.center().y;
             // The song, which opens the large player.
             let wide = w >= 900.0;
             let small = w < 560.0;
             let side = (w / 2.0 - 114.0).clamp(190.0, 270.0);
-            let left = Rect::from_min_max(bar.min + vec2(8.0, 8.0), pos2(bar.left() + side, bar.bottom() - 8.0));
+            // Some themes have the buttons first, and the song in the middle.
+            let middle = w >= 760.0 && theme.is_some_and(|t| t.song_middle());
+            let buttons = bar.left() + 124.0;
+            let start = if middle { (bar.center().x - side / 2.0).max(buttons + 216.0) } else { bar.left() + 8.0 };
+            let left = Rect::from_min_max(pos2(start, bar.top() + 8.0), pos2(start + side - 8.0, bar.bottom() - 8.0));
             let resp = named(ui.interact(left.with_max_x(left.right() - 44.0), ui.scope_id().with("song"), Sense::click()), "Player").on_hover_text(&s.title);
-            let pic = Rect::from_min_size(left.min + vec2(4.0, 4.0), vec2(56.0, 56.0));
-            cover(ui, &s.pic, pic, 10);
+            let pic = Rect::from_min_size(left.min + vec2(4.0, 4.0), egui::Vec2::splat(high - 24.0));
+            let corner = theme.map_or(10.0, |t| t.cover_radius(pic.width()).min(10.0));
+            cover(ui, &s.pic, pic, corner as u8);
             if resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(pic, 10.0, Color32::from_black_alpha(130));
+                ui.painter().rect_filled(pic, corner, Color32::from_black_alpha(130));
                 paint_icon(ui, if self.tune.open { icon::DOWN } else { icon::UP }, pic.center(), 24.0, Color32::WHITE);
             }
             let (x, room) = (pic.right() + 12.0, left.right() - pic.right() - 58.0);
@@ -543,11 +640,12 @@ impl App {
                 }
             }
             // In the middle, between the two.
-            let space = Rect::from_min_max(pos2(left.right() + 12.0, bar.top()), pos2(x - 32.0, bar.bottom()));
+            let space = if middle { bar.with_max_x(start - 12.0) } else { Rect::from_min_max(pos2(left.right() + 12.0, bar.top()), pos2(x - 32.0, bar.bottom())) };
             // Glacier's play is wider than it is high.
             let more = if skin.glacier() { 8.0 } else { 0.0 };
             let reach = more + if small { 62.0 } else { 104.0 };
-            let c = pos2(bar.center().x.clamp(space.left() + reach, (space.right() - reach).max(space.left() + reach)), bar.top() + 28.0);
+            let x = if middle { buttons } else { bar.center().x };
+            let c = pos2(x.clamp(space.left() + reach, (space.right() - reach).max(space.left() + reach)), if seek_at == Seek::Under { bar.top() + 28.0 } else { mid });
             let repeat = self.tune.kept.repeat;
             for (i, mark, on, tip, act) in [
                 (-2.0f32, icon::SHUFFLE, false, "Shuffle", Act::Shuffle),
@@ -570,19 +668,35 @@ impl App {
             if loading {
                 loader::over(ui, play, 24.0);
             } else {
-                paint_icon(ui, if self.tune.playing { icon::PAUSE } else { icon::PLAY }, c, if skin.style() == meetune_look::MINIMAL { 32.0 } else { 24.0 }, ink);
+                paint_icon(ui, if self.tune.playing { icon::PAUSE } else { icon::PLAY }, c, if skin.bare() { 32.0 } else { 24.0 }, ink);
             }
             if resp.clicked() {
                 acts.push(Act::Toggle);
             }
-            let half = (c.x - space.left()).min(space.right() - c.x).clamp(90.0, 260.0);
-            let y = bar.bottom() - 17.0;
-            let r = Rect::from_center_size(pos2(c.x, y), vec2(2.0 * half - 96.0, 20.0));
-            let (held, done) = slider(ui, &g, r, "Seek", if dur > 0.0 { (at / dur) as f32 } else { 0.0 }, glass::seek(), skin.seek(), self.tune.playing && !loading);
-            let to = held.map(|f| f as f64 * dur);
-            for (x, align, t) in [(r.left() - 8.0, Align2::RIGHT_CENTER, to.unwrap_or(at)), (r.right() + 8.0, Align2::LEFT_CENTER, dur)] {
-                ui.painter().text(pos2(x, y), align, player::hms(t), FontId::proportional(12.0), g.weak);
+            let part = if dur > 0.0 { (at / dur) as f32 } else { 0.0 };
+            let on = self.tune.playing && !loading;
+            let (held, done);
+            if seek_at == Seek::Under {
+                let half = (c.x - space.left()).min(space.right() - c.x).clamp(90.0, 260.0);
+                let y = bar.bottom() - 17.0;
+                let r = Rect::from_center_size(pos2(c.x, y), vec2(2.0 * half - 96.0, 20.0));
+                (held, done) = slider(ui, &g, r, "Seek", part, glass::seek(), skin.seek(), on);
+                for (x, align, t) in [(r.left() - 8.0, Align2::RIGHT_CENTER, held.map_or(at, |f| f as f64 * dur)), (r.right() + 8.0, Align2::LEFT_CENTER, dur)] {
+                    ui.painter().text(pos2(x, y), align, player::hms(t), FontId::proportional(12.0), g.weak);
+                }
+            } else {
+                // Along an edge, within its round corners.
+                let y = if seek_at == Seek::Top { bar.top() } else { bar.bottom() - glass::theme().map_or(2.0, |t| t.line / 2.0) };
+                let r = Rect::from_center_size(pos2(bar.center().x, y), vec2(w - 2.0 * round, 14.0));
+                (held, done) = slider(ui, &g, r, "Seek", part, glass::seek(), skin.seek(), on);
+                let time = format!("{} / {}", player::hms(held.map_or(at, |f| f as f64 * dur)), player::hms(dur));
+                let x = c.x + reach + 4.0;
+                let time = ui.painter().layout_no_wrap(time, FontId::proportional(12.0), g.weak);
+                if x + time.size().x < space.right() {
+                    ui.painter().galley(pos2(x, mid - time.size().y / 2.0), time, g.weak);
+                }
             }
+            let to = held.map(|f| f as f64 * dur);
             if done && dur > 0.0 {
                 acts.extend(to.map(|t| Act::Seek(t.min(dur - 0.5))));
             }
@@ -599,13 +713,15 @@ impl App {
         };
         let look = self.look();
         let mut acts = Vec::new();
-        let area = ui.max_rect().shrink2(vec2(PAD, 0.0)).with_max_y(ui.max_rect().bottom() - BAR - 2.0 * GAP);
+        let area = ui.max_rect().shrink2(vec2(PAD, 0.0)).with_max_y(ui.max_rect().bottom() - self.bar_room());
         // A video's picture is wide, and drawn in its own size over the small one of the lists.
         let video = s.pic.contains("ytimg.");
         let skin = self.tune.kept.skin.clone();
+        let theme = skin.theme();
+        let theme = theme.as_deref();
         let wide = if video && !skin.disc() { 9.0 / 16.0 } else { 1.0 };
         // What fades out at the edges can be larger.
-        let size = (area.width() * if skin.immersive() { 0.46 } else { 0.42 }).min((area.height() - if skin.immersive() { 80.0 } else { 110.0 }) / wide).clamp(140.0, if skin.immersive() { 720.0 } else { 520.0 });
+        let size = (area.width() * if skin.immersive() { 0.46 } else { 0.42 }).min((area.height() - if skin.immersive() { 80.0 } else { 110.0 }) / wide).clamp(140.0, if skin.immersive() { 720.0 } else { 520.0 } * theme.map_or(1.0, |t| t.cover_size()));
         let left = area.with_max_x(area.left() + (area.width() * 0.44).max(size));
         let pic = Rect::from_center_size(pos2(left.center().x, left.center().y - 36.0), vec2(size, size * wide));
         let large = video.then(|| Video { id: s.id.clone(), ..Default::default() }.thumb_at(size * ui.ctx().pixels_per_point()));
@@ -618,26 +734,41 @@ impl App {
             pics.extend(large.map(|(url, uv)| (url, if skin.disc() { Rect::from_center_size(uv.center(), uv.size() * vec2(9.0 / 16.0, 1.0)) } else { uv })));
             skin.art(ui, &g, &pics, pic, self.tune.playing);
         } else {
-            let r = skin.radius();
-            shadow(ui, &g, pic, r);
+            let r = skin.radius(size);
+            if theme.is_none_or(|t| t.cover.shadow > 0.0) {
+                shadow(ui, &g, pic, r);
+            }
             cover(ui, &s.pic, pic, r as u8);
             if let Some((url, uv)) = large {
                 browse::fade_in(ui, &url, uv, pic, r as u8, Color32::TRANSPARENT);
             }
+            if let Some([wide, a]) = theme.map(|t| t.cover.outline).filter(|o| o[0] > 0.0) {
+                ui.painter().rect_stroke(pic, r, egui::Stroke::new(wide.min(4.0), g.text.gamma_multiply(a.clamp(0.0, 1.0))), egui::StrokeKind::Inside);
+            }
         }
-        line(ui, pic.left_bottom() + vec2(0.0, 18.0), size, &s.title, glass::bold(22.0), g.text);
-        if link(ui, &g, ui.scope_id().with("by"), pic.left_bottom() + vec2(0.0, 50.0), size, &s.artist, 15.0, !s.artist_id.is_empty()) {
-            acts.push(page(&s.artist_id, "", &s.artist));
+        if theme.is_none_or(|t| t.now_playing.show_title) {
+            let (px, centred) = theme.map_or((22.0, false), |t| (t.title_px(), t.title_centred()));
+            // Where a text begins that is in the middle under the cover.
+            let from = |text: &str, font: FontId| if centred { (size - ui.painter().layout_no_wrap(text.to_owned(), font, g.text).size().x).max(0.0) / 2.0 } else { 0.0 };
+            line(ui, pic.left_bottom() + vec2(from(&s.title, glass::bold(px)), 18.0), size, &s.title, glass::bold(px), g.text);
+            let at = pic.left_bottom() + vec2(from(&s.artist, FontId::proportional(15.0)), 28.0 + px);
+            if link(ui, &g, ui.scope_id().with("by"), at, size, &s.artist, 15.0, !s.artist_id.is_empty()) {
+                acts.push(page(&s.artist_id, "", &s.artist));
+            }
         }
         let right = Rect::from_min_max(pos2(left.right() + 28.0, area.top() + 8.0), pos2(area.right(), ui.max_rect().bottom()));
         let mut ui = ui.new_child(UiBuilder::new().id_salt("large").max_rect(right));
         ui.set_clip_rect(right.expand2(vec2(12.0, 0.0)).intersect(ui.clip_rect()));
         ui.horizontal(|ui| {
-            if let Some(i) = g.track(ui, &["Up next", "Lyrics"], self.tune.tab) {
+            if let Some(i) = g.track(ui, &["Up next", "Lyrics", "Comments"], self.tune.tab) {
                 (self.tune.tab, self.tune.line) = (i, None);
+            }
+            if self.tune.tab == 1 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.lyrics_menu(ui, &g, &s.id));
             }
             if self.tune.tab == 0 {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.queue_menu(ui, &g, &mut acts);
                     let mut on = self.tune.kept.autoplay;
                     if g.switch(ui, &mut on, "Autoplay").on_hover_text(tr("Autoplay")).changed() {
                         acts.push(Act::Autoplay);
@@ -649,23 +780,35 @@ impl App {
             }
         });
         ui.add_space(10.0);
-        let end = BAR + 2.0 * GAP + 16.0;
+        let end = self.bar_room() + 16.0;
         if self.tune.tab == 0 {
             egui::ScrollArea::vertical().id_salt("tune-queue").auto_shrink(false).show(&mut ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let w = ui.available_width() - 12.0;
+                let (w, mut drop) = (ui.available_width() - 12.0, None);
                 for (i, s) in self.tune.kept.queue.iter().enumerate().skip(self.tune.kept.at) {
                     // The same song can be in it twice; one of them plays.
                     let look = if i == self.tune.kept.at { &look } else { &Look { id: String::new(), on: false } };
-                    if ui.push_id(i, |ui| row(ui, &g, s, w, Some(i), look, &mut acts)).inner {
+                    let clicked = ui.push_id(i, |ui| {
+                        if i > self.tune.kept.at {
+                            drop = drag_row(ui, &g, w, i, self.tune.kept.at + 1..=self.tune.kept.queue.len(), &mut acts).or(drop);
+                        }
+                        row(ui, &g, s, w, Some(i), look, &mut acts)
+                    });
+                    if clicked.inner {
                         acts.push(Act::Jump(i));
                     }
                 }
+                if let Some(y) = drop {
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(ui.min_rect().left() + w / 2.0, y), vec2(w, 3.0)), 1.5, glass::accent());
+                }
                 ui.add_space(end);
             });
-        } else {
+        } else if self.tune.tab == 1 {
             self.tune_lyrics();
+            self.tune_said(&s.id);
             self.words(&mut ui, &g, &s, end, &mut acts);
+        } else {
+            self.tune_comments(&mut ui, &s, end);
         }
         self.tune_acts(acts);
     }
@@ -677,7 +820,7 @@ impl App {
             ui.vertical_centered(|ui| loader::show(ui, 44.0));
             return;
         };
-        let Some(lines) = lines else {
+        let Some(Lyrics { lines, timed, from: source, words: said }) = lines else {
             if browse::notice(ui, g, "This didn't load", "", Some("Try again")) {
                 self.tune.lyrics = None;
             }
@@ -687,33 +830,63 @@ impl App {
             browse::notice(ui, g, "No lyrics for this song", "", None);
             return;
         }
-        let (at, skin) = (self.tune.clock().0, self.tune.kept.skin.clone());
+        let shift = self.tune.shift(&s.id);
+        let (at, skin, under) = (self.tune.clock().0 - shift, self.tune.kept.skin.clone(), self.tune.under(&s.id).to_vec());
         // Said a moment before it is sung, so it is read in time.
-        let now = lines.partition_point(|l| l.0 <= at + 0.25).checked_sub(1);
+        let now = lines.partition_point(|l| l.0 <= at + 0.25).checked_sub(1).filter(|_| *timed);
+        let mut moving = false;
         egui::ScrollArea::vertical().id_salt(("tune-words", &s.id)).auto_shrink(false).show(ui, |ui| {
-            // Someone reading elsewhere in it isn't pulled back.
-            let reading = ui.rect_contains_pointer(ui.clip_rect());
+            // Someone reading elsewhere in it isn't pulled back. A mouse left lying there is not reading.
+            let reading = ui.rect_contains_pointer(ui.clip_rect()) && ui.input(|i| i.pointer.time_since_last_movement().min(i.time_since_last_scroll()) < 4.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             for (i, (t, words)) in lines.iter().enumerate() {
-                let words = if words.is_empty() { "♪" } else { words };
+                if !timed && words.is_empty() {
+                    ui.add_space(16.0);
+                    continue;
+                }
+                let to = lines.get(i + 1).map_or(t + 4.0, |l| l.0);
+                let rest = if words.is_empty() { skin.rest(*t, to) } else { ("", Vec::new()) };
+                let (words, parts) = if words.is_empty() { (rest.0, &rest.1) } else { (words.as_str(), said.get(i).unwrap_or(&rest.1)) };
                 let room = ui.available_width() - 28.0;
                 let galley = ui.painter().layout_job(skin.words(words, room));
-                let (r, resp) = ui.allocate_exact_size(vec2(if skin.centred() { room } else { galley.size().x }, galley.size().y) + vec2(16.0, 10.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(if skin.centred() { room } else { galley.size().x }, galley.size().y) + vec2(16.0, 10.0), if *timed { Sense::click() } else { Sense::hover() });
                 let resp = named(resp, words);
-                g.state(ui.painter(), r, 8.0, g.text, &resp);
                 let from = pos2(if skin.centred() { r.center().x } else { r.left() + 8.0 }, r.top() + 5.0);
-                skin.sing(ui, g, resp.id, from, galley, Some(i) == now, now.filter(|_| !reading).map(|n| n.abs_diff(i)));
+                // What it means and how it sounds, small under it.
+                let below = |ui: &mut Ui| {
+                    for text in under.get(i).into_iter().flatten().filter(|t| !t.is_empty()) {
+                        let mut job = LayoutJob::simple(text.clone(), FontId::proportional(15.0), g.weak, room);
+                        job.halign = if skin.centred() { Align::Center } else { Align::LEFT };
+                        let galley = ui.painter().layout_job(job);
+                        let (b, _) = ui.allocate_exact_size(vec2(room, galley.size().y), Sense::hover());
+                        ui.painter().galley(pos2(if skin.centred() { from.x } else { b.left() + 8.0 }, b.top()), galley, g.weak);
+                    }
+                };
+                if !timed {
+                    ui.painter().galley(from, galley, g.text);
+                    below(ui);
+                    continue;
+                }
+                g.state(ui.painter(), r, 8.0, g.text, &resp);
+                skin.sing(ui, g, resp.id, from, galley, &Sung { now, at: i, time: at, words: parts, clear: reading });
+                moving |= Some(i) == now && !parts.is_empty();
                 if Some(i) == now && self.tune.line != now && !reading {
                     self.tune.line = now;
-                    ui.scroll_to_rect(r, Some(Align::Center));
+                    ui.scroll_to_rect(r.translate(vec2(0.0, (0.5 - skin.anchor()) * ui.clip_rect().height())), Some(Align::Center));
                 }
                 if resp.clicked() {
-                    acts.push(Act::Seek(*t));
+                    acts.push(Act::Seek((*t + shift).max(0.0)));
                 }
+                below(ui);
             }
+            ui.add_space(16.0);
+            ui.label(RichText::new(trf!("Lyrics from {}", source)).color(g.weak));
             ui.add_space(end + 80.0);
         });
-        if let Some(next) = lines.get(now.map_or(0, |n| n + 1)).filter(|_| self.tune.playing) {
+        if moving && self.tune.playing && skin.by_word() {
+            ui.ctx().request_repaint_after(Duration::from_millis(if glass::tune().still { 100 } else { 16 }));
+        }
+        if let Some(next) = lines.get(now.map_or(0, |n| n + 1)).filter(|_| *timed && self.tune.playing) {
             ui.ctx().request_repaint_after(Duration::from_secs_f64((next.0 - at - 0.25).clamp(0.03, 60.0)));
         }
     }
@@ -785,7 +958,7 @@ impl App {
     }
 }
 
-fn view(ui: &mut Ui, g: &Glass, v: &Shown, signed: bool, look: &Look, acts: &mut Vec<Act>) {
+fn view(ui: &mut Ui, g: &Glass, v: &mut Shown, signed: bool, look: &Look, acts: &mut Vec<Act>) {
     let mut track = |ui: &mut Ui, names: &[&str]| {
         browse::sideways("tune-chips").show(ui, |ui| acts.extend(g.track(ui, names, v.chip).map(Act::Chip)));
         ui.add_space(18.0);
@@ -800,13 +973,13 @@ fn view(ui: &mut Ui, g: &Glass, v: &Shown, signed: bool, look: &Look, acts: &mut
         View::Explore => browse::title(ui, g, "Explore"),
         View::Library => {
             browse::title(ui, g, "Library");
-            if !signed {
+            track(ui, &LIBRARY.map(|l| l.0));
+            if !signed && v.chip != DOWNLOADS {
                 if browse::notice(ui, g, "Sign in", "Your playlists, albums and artists from YouTube Music show up here.", Some("Sign in")) {
                     acts.push(Act::SignIn);
                 }
                 return;
             }
-            track(ui, &LIBRARY.map(|l| l.0));
         }
         View::Search(_) => {
             ui.add_space(6.0);
@@ -831,8 +1004,33 @@ fn view(ui: &mut Ui, g: &Glass, v: &Shown, signed: bool, look: &Look, acts: &mut
     if p.shelves.is_empty() {
         browse::notice(ui, g, "Nothing here", "", None);
     }
-    for (i, s) in p.shelves.iter().enumerate() {
-        shelf(ui, g, i, s, p.head.is_some(), look, acts);
+    // A long list has a field to find a song in it.
+    let whole = p.head.is_some() || v.view == View::Library && v.chip == DOWNLOADS;
+    let long = whole && p.shelves.iter().any(|s| s.shape == Shape::List && s.items.len() > 10);
+    if long || !v.find.is_empty() {
+        ui.add(egui::TextEdit::singleline(&mut v.find).desired_width(280.0).margin(vec2(14.0, 9.0)).hint_text(tr("Find in this list")));
+        ui.add_space(14.0);
+    }
+    if v.find.trim().is_empty() {
+        for (i, s) in p.shelves.iter().enumerate() {
+            shelf(ui, g, i, s, whole, look, acts);
+        }
+    } else {
+        let (some, first) = (super::meetune_more::found(p, &v.find), acts.len());
+        if some.is_empty() && p.next.is_none() {
+            browse::notice(ui, g, "Nothing here", "", None);
+        }
+        for (i, s) in some.iter().enumerate() {
+            shelf(ui, g, i, s, whole, look, acts);
+        }
+        // The list plays from the song, not what was found of it alone.
+        for a in &mut acts[first..] {
+            if let Act::Play(songs, at) = a {
+                let id = std::mem::take(&mut songs[*at].id);
+                *songs = p.shelves.iter().filter(|s| s.shape == Shape::List).flat_map(|s| &s.items).filter_map(|i| if let Item::Song(s) = i { Some(s.clone()) } else { None }).collect();
+                *at = songs.iter().position(|s| s.id == id).unwrap_or(0);
+            }
+        }
     }
     if p.next.is_some() {
         ui.vertical_centered(|ui| loader::show(ui, 32.0));

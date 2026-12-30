@@ -233,6 +233,8 @@ pub struct Yt {
     visitor: Arc<tokio::sync::OnceCell<String>>,
     /// The one streams are asked for with: see `viewer`.
     viewer: Arc<tokio::sync::OnceCell<String>>,
+    /// The one that is asked with since that was taken for a bot, and when another was last tried.
+    fresh: Arc<std::sync::Mutex<(Option<String>, Option<Instant>)>>,
     pub session: Session,
     /// YouTube has answered this session as an account: when it stops, the session is over.
     proven: Arc<AtomicBool>,
@@ -274,7 +276,7 @@ pub(crate) fn cut_off(endpoint: &str, e: &anyhow::Error) -> bool {
 impl Yt {
     pub fn new() -> Self {
         let http = reqwest::Client::builder().gzip(true).connect_timeout(Duration::from_secs(8)).pool_idle_timeout(Duration::from_secs(90)).build().expect("an HTTP client");
-        Self { http, visitor: Default::default(), viewer: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
+        Self { http, visitor: Default::default(), viewer: Default::default(), fresh: Default::default(), session: Session::load(), proven: Default::default(), renewed: Default::default() }
     }
 
     /// Visitor data and a warm connection, before the first click needs them.
@@ -496,7 +498,8 @@ impl Yt {
 
     /// One of the account's lists: "FEsubscriptions", "VLWL"...
     pub async fn feed(&self, id: &str) -> anyhow::Result<Page> {
-        Ok(page(&self.web("browse", json!({"browseId": id})).await?))
+        let r = self.web("browse", json!({"browseId": id})).await?;
+        Ok(if id == crate::yt_browse::PLAYLISTS { crate::yt_browse::page(&r) } else { page(&r) })
     }
 
     /// Liked, disliked, or neither again.
@@ -587,8 +590,9 @@ impl Yt {
         })
     }
 
-    pub async fn segments(&self, id: &str) -> anyhow::Result<Vec<Segment>> {
-        let url = format!(r#"https://sponsor.ajay.app/api/skipSegments?videoID={id}&categories=["sponsor","selfpromo","interaction"]"#);
+    /// The parts of `kinds` in it, a JSON list of SponsorBlock's names.
+    pub async fn segments(&self, id: &str, kinds: &str) -> anyhow::Result<Vec<Segment>> {
+        let url = format!("https://sponsor.ajay.app/api/skipSegments?videoID={id}&categories={kinds}");
         let r = self.http.get(url).timeout(Duration::from_secs(8)).send().await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(Vec::new());
@@ -609,11 +613,18 @@ impl Yt {
     }
 
     pub async fn streams(&self, id: &str) -> anyhow::Result<Streams> {
-        let visitor = self.viewer().await?;
-        let mut r = self.player(id, &VISION, visitor).await?;
+        let first = self.viewer().await?;
+        let mut visitor = self.fresh.lock().unwrap().0.clone().unwrap_or_else(|| first.to_owned());
+        let mut r = self.player(id, &VISION, &visitor).await?;
+        if bot(&r)
+            && let Some((v, p)) = self.as_another(id).await
+        {
+            (visitor, r) = (v, p);
+        }
         // Made for kids, or a live video it has no playlist for (many a church's): the other client plays those.
-        if r["playabilityStatus"]["status"] == "UNPLAYABLE" || live(&r) && hls_url(&r).is_none() {
-            match self.player(id, &PRODUCER, visitor).await {
+        // And now and then it is a bot to the one and not to the other.
+        if r["playabilityStatus"]["status"] == "UNPLAYABLE" || bot(&r) || live(&r) && hls_url(&r).is_none() {
+            match self.player(id, &PRODUCER, &visitor).await {
                 Ok(p) if p["playabilityStatus"]["status"] == "OK" => r = p,
                 Ok(_) => {}
                 Err(e) => log::warn!("{id}: the other client: {e:#}"),
@@ -626,6 +637,23 @@ impl Yt {
             Some(url) if live(&r) => self.hls(url, captions(&r)).await,
             _ => streams(&r),
         }
+    }
+
+    /// Asks for the video as a new visitor, as the old one is taken for a bot (as on many a VPN). It is
+    /// kept if that does it; if not, the address is the trouble and no more are asked for in a while.
+    async fn as_another(&self, id: &str) -> Option<(String, Value)> {
+        {
+            let mut fresh = self.fresh.lock().unwrap();
+            if fresh.1.is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
+                return None;
+            }
+            fresh.1 = Some(Instant::now());
+        }
+        log::warn!("{id}: YouTube takes this visitor for a bot: asking as another");
+        let v = self.new_visitor().await.ok()?;
+        let r = self.player(id, &VISION, &v).await.ok().filter(|r| !bot(r))?;
+        *self.fresh.lock().unwrap() = (Some(v.clone()), None);
+        Some((v, r))
     }
 
     async fn player(&self, id: &str, c: &Client, visitor: &str) -> anyhow::Result<Value> {
@@ -768,6 +796,17 @@ fn bytes(f: &Value) -> u64 {
 /// The "p" of a picture: a tall one's is its width, and a wide film's that of the 16:9 it fits in.
 fn quality(w: u32, h: u32) -> u32 {
     w.min(h).max((w.max(h) * 9 + 8) / 16)
+}
+
+/// YouTube wants a sign in "to confirm you're not a bot", rather than for the video's own sake.
+fn bot(r: &Value) -> bool {
+    let s = &r["playabilityStatus"];
+    s["status"] == "LOGIN_REQUIRED" && s["reason"].as_str().is_some_and(|r| r.contains("bot"))
+}
+
+/// The same, of the error that came of it.
+pub fn took_for_bot(e: &str) -> bool {
+    e.starts_with(REFUSED) && e.contains("not a bot")
 }
 
 fn live(r: &Value) -> bool {
@@ -964,6 +1003,14 @@ pub(crate) fn from_lockup(l: &Value) -> Option<Video> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_check_is_not_any_sign_in() {
+        let r = |why: &str| json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": why}});
+        let (asked, age) = ("Sign in to confirm you’re not a bot", "Sign in to confirm your age");
+        assert!(bot(&r(asked)) && !bot(&r(age)));
+        assert!(took_for_bot(&format!("{REFUSED}{asked}")) && !took_for_bot(&format!("{REFUSED}{age}")));
+    }
 
     #[test]
     fn pictures_are_no_bigger_than_needed() {

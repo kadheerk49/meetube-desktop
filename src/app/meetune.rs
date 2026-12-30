@@ -2,13 +2,23 @@
 //! it knows and plays, and the switch between the two; `meetune_ui` draws it.
 
 use super::*;
+use crate::lyrics::Lyrics;
 use crate::sound::{Chain, Sound};
 use crate::yt_music::{self as ym, Song};
 
-/// A song's lines, and when each is sung.
-type Words = Vec<(f64, String)>;
 /// The library's tabs, and their pages.
-pub(super) const LIBRARY: [(&str, &str); 4] = [("Playlists", "FEmusic_liked_playlists"), ("Albums", "FEmusic_liked_albums"), ("Artists", "FEmusic_library_corpus_track_artists"), ("History", "FEmusic_history")];
+pub(super) const LIBRARY: [(&str, &str); 8] = [
+    ("Playlists", "FEmusic_liked_playlists"),
+    ("Liked songs", "VLLM"),
+    ("Albums", "FEmusic_liked_albums"),
+    ("Artists", "FEmusic_library_corpus_track_artists"),
+    ("Podcasts", "FEmusic_library_non_music_audio_list"),
+    ("Uploads", "FEmusic_library_privately_owned_tracks"),
+    ("History", "FEmusic_history"),
+    ("Downloads", ""),
+];
+/// The one that needs no account.
+pub(super) const DOWNLOADS: usize = LIBRARY.len() - 1;
 /// Songs that failed one after another before it stops trying the next.
 const FAILS_MAX: usize = 3;
 /// How long each half of the switch takes, as on the phone.
@@ -28,11 +38,14 @@ pub(super) struct Kept {
     /// The middle of the pill, as parts of the window.
     pub(super) pill: Option<[f32; 2]>,
     pub(super) skin: super::meetune_look::Skin,
+    /// The look from before a theme was put on.
+    pub(super) own: Option<super::meetune_look::Skin>,
+    pub(super) extra: super::meetune_more::Extra,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self { queue: Vec::new(), at: 0, pos: 0.0, repeat: Repeat::Off, autoplay: true, pill: None, skin: Default::default() }
+        Self { queue: Vec::new(), at: 0, pos: 0.0, repeat: Repeat::Off, autoplay: true, pill: None, skin: Default::default(), own: None, extra: Default::default() }
     }
 }
 
@@ -64,6 +77,8 @@ pub(super) struct Shown {
     pub(super) page: Option<ym::Page>,
     pub(super) loading: bool,
     pub(super) error: Option<String>,
+    /// What is looked for among its songs.
+    pub(super) find: String,
 }
 
 pub(super) enum Got {
@@ -73,10 +88,18 @@ pub(super) enum Got {
     Hls(String, anyhow::Result<Streams>),
     /// Songs for the queue of turn `0`: a list to play (shuffled?), or a radio to go on with.
     List(u64, Option<bool>, anyhow::Result<Vec<Song>>),
-    Lyrics(String, anyhow::Result<Words>),
+    Lyrics(String, anyhow::Result<Lyrics>),
     Wash(String, Option<egui::ColorImage>),
     /// A like that was sent for a song, and what it was before.
     Liked(String, bool, anyhow::Result<()>),
+    /// The parts of a song that aren't music.
+    Parts(String, Vec<yt::Segment>),
+    /// What goes under the lyrics' lines.
+    Said(String, Vec<[String; 2]>),
+    /// A song in full, for the one that came without a name.
+    Name(Option<Song>),
+    /// Songs to put among those of turn `0`.
+    Mix(u64, anyhow::Result<Vec<Song>>),
 }
 
 pub(super) enum Act {
@@ -94,6 +117,26 @@ pub(super) enum Act {
     Open(View),
     Chip(usize),
     Watch(Song),
+    /// Into a playlist; what a new one would be called.
+    Save(Vec<String>, String),
+    /// Onto the disk.
+    Keep(Vec<Song>),
+    /// An album or a playlist into the library, or out of it.
+    Collect(String, bool),
+    /// Renames a playlist of the account, or (true) deletes it: its id and its name.
+    Edit(String, String, bool),
+    /// From one place of the queue to another.
+    Move(usize, usize),
+    /// Songs like these among those to come.
+    Mix,
+    /// Nothing comes after the song that plays.
+    Clear,
+    Refresh,
+    Again,
+    Sleep(Option<extras::Sleep>),
+    Full,
+    Mini,
+    Flip,
     Like(String),
     Subscribe(String, bool),
     SignIn,
@@ -126,7 +169,8 @@ pub(super) struct MeeTune {
     next_key: u64,
     /// Whether `views` were fetched for an account.
     pub(super) signed: bool,
-    player: Option<Result<mpv::Player, String>>,
+    pub(super) more: super::meetune_more::More,
+    pub(super) player: Option<Result<mpv::Player, String>>,
     /// The filters are all in this libmpv.
     whole: bool,
     /// It is to be heard, now or once it is here.
@@ -134,9 +178,9 @@ pub(super) struct MeeTune {
     /// Something played since the start: there is a pill in MeeTube.
     pub(super) started: bool,
     /// The song the player has.
-    loaded: String,
-    streams: HashMap<String, (Instant, Result<Streams, String>)>,
-    asked: HashSet<String>,
+    pub(super) loaded: String,
+    pub(super) streams: HashMap<String, (Instant, Result<Streams, String>)>,
+    pub(super) asked: HashSet<String>,
     fails: usize,
     /// Goes up with every new queue: an answer for the last one is late.
     turn: u64,
@@ -144,15 +188,17 @@ pub(super) struct MeeTune {
     radio: (String, bool),
     seen: String,
     /// The volume, the mute, the sound and the song's loudness the player was given.
-    heard: Option<(f64, bool, Sound, f64)>,
-    chain: Option<Chain>,
+    pub(super) heard: Option<(f64, bool, Sound, f64)>,
+    pub(super) chain: Option<Chain>,
     unkept: Option<Instant>,
     /// A video was playing, last frame.
     video: bool,
     /// The song's lines, once asked for; none: they didn't load.
-    pub(super) lyrics: Option<(String, Option<Words>)>,
+    pub(super) lyrics: Option<(String, Option<Lyrics>)>,
     /// The cover's colours, by song.
     pub(super) wash: Option<(String, egui::ColorImage)>,
+    /// A theme's background.
+    pub(super) back: super::meetune_theme::Back,
     /// The large player, and its tab.
     pub(super) open: bool,
     pub(super) tab: usize,
@@ -190,7 +236,7 @@ impl MeeTune {
     }
 
     /// Another place in the queue; false: there is none that way.
-    fn step(&mut self, by: isize) -> bool {
+    pub(super) fn step(&mut self, by: isize) -> bool {
         let n = self.kept.queue.len();
         let to = match self.kept.at.checked_add_signed(by) {
             Some(to) if to < n => to,
@@ -232,6 +278,17 @@ impl MeeTune {
         if let Some(Ok(p)) = &mut self.player {
             p.destroy(gl);
         }
+        self.destroy_more(gl);
+        if let Some(gl) = gl {
+            self.back.destroy(gl);
+        }
+    }
+}
+
+impl Song {
+    /// The same as MeeTube has it.
+    pub(super) fn video(&self) -> Video {
+        Video { id: self.id.clone(), title: self.title.clone(), channel: self.artist.clone(), channel_id: self.artist_id.clone(), length: self.length.clone(), ..Default::default() }
     }
 }
 
@@ -291,7 +348,14 @@ impl App {
         ctx.request_repaint();
     }
 
-    fn swap(&mut self) {
+    pub(super) fn swap(&mut self) {
+        // Neither goes along: they are the song's, or the video's.
+        if self.pip {
+            self.toggle_pip();
+        }
+        if self.fullscreen {
+            self.set_fullscreen(false);
+        }
         let t = &mut self.tune;
         t.on = !t.on;
         std::mem::swap(&mut self.query, &mut t.query);
@@ -302,7 +366,7 @@ impl App {
         if self.tune.on {
             self.hush_video();
             if self.tune.views.is_empty() {
-                self.tune_go(View::Home);
+                self.tune_go([View::Home, View::Explore, View::Library][self.tune.kept.extra.opens.min(2)].clone());
             }
         } else if let Some(page) = self.tune.after.take() {
             if matches!(page, Page::Settings(_)) { self.go(page) } else { self.open(page) }
@@ -368,7 +432,7 @@ impl App {
         self.tune.open = false;
         if self.tune.views.last().is_none_or(|v| v.view != view) {
             self.tune.next_key += 1;
-            self.tune.views.push(Shown { key: self.tune.next_key, view, chip: 0, chips: Vec::new(), page: None, loading: false, error: None });
+            self.tune.views.push(Shown { key: self.tune.next_key, view, chip: 0, chips: Vec::new(), page: None, loading: false, error: None, find: String::new() });
         }
     }
 
@@ -394,6 +458,9 @@ impl App {
         self.recent.insert(0, q.to_owned());
         self.recent.truncate(browse::RECENT_MAX);
         self.search_glow.opened(&self.ctx);
+        if let Some(act) = super::meetune_more::linked(q) {
+            return self.tune_acts(vec![act]);
+        }
         self.tune_open(View::Search(q.to_owned()));
     }
 
@@ -408,6 +475,10 @@ impl App {
         }
         let signed = self.tune.signed;
         let Some(v) = self.tune.views.last_mut() else { return };
+        if v.view == View::Library && v.chip == DOWNLOADS {
+            v.page = Some(self.downloads.music());
+            return;
+        }
         if v.loading || (!more && (v.page.is_some() || v.error.is_some())) || (v.view == View::Library && !signed) || v.view == View::Settings {
             return;
         }
@@ -435,7 +506,12 @@ impl App {
 
     pub(super) fn tune_got(&mut self, got: Got) {
         match got {
-            Got::Page(key, more, got) => {
+            Got::Page(key, more, mut got) => {
+                if let Ok(p) = &mut got
+                    && self.tune.kept.extra.clean
+                {
+                    super::meetune_more::clean(p);
+                }
                 let Some(v) = self.tune.views.iter_mut().find(|v| v.key == key) else { return };
                 v.loading = false;
                 match got {
@@ -470,7 +546,26 @@ impl App {
                     self.tune.loaded.clear();
                 }
             }
-            Got::List(turn, _, _) if turn != self.tune.turn => {}
+            Got::List(turn, _, _) | Got::Mix(turn, _) if turn != self.tune.turn => {}
+            Got::Mix(_, Ok(s)) => self.tune.mix_in(s),
+            Got::Mix(_, Err(e)) => self.say(tr(&browse::why(&e)).to_owned()),
+            Got::Parts(id, parts) => self.tune_parts_got(id, parts),
+            Got::Name(s) => {
+                if let Some(s) = s
+                    && let Some(old) = self.tune.kept.queue.iter_mut().find(|o| o.id == s.id)
+                {
+                    *old = s;
+                    // Asked for without one.
+                    self.tune.lyrics = None;
+                    self.tune.wash = None;
+                    self.tune.asked.clear();
+                }
+            }
+            Got::Said(key, both) => self.tune_said_got(key, both),
+            Got::List(turn, how, Ok(mut s)) if self.tune.kept.extra.clean && s.iter().any(|s| s.explicit) => {
+                s.retain(|s| !s.explicit);
+                self.tune_got(Got::List(turn, how, Ok(s)));
+            }
             Got::List(_, None, songs) => {
                 self.tune.radio.1 = false;
                 match songs {
@@ -536,6 +631,7 @@ impl App {
 
     pub(super) fn tune_pause(&mut self) {
         self.tune.playing = false;
+        self.tune.hush_tail();
         if let Some(p) = self.tune.player() {
             p.set_paused(true);
         }
@@ -547,11 +643,13 @@ impl App {
             let p = mpv::Player::new(ctx);
             if let Ok(p) = &p {
                 self.tune.whole = Chain::missing(p).is_empty();
+                self.tune.more.silence = Chain::can_quiet(p);
                 p.set("vid", "no");
             }
             self.tune.player = Some(p);
             ctx.request_repaint();
         }
+        self.tune_spare(ctx);
     }
 
     /// Loads the song, goes on to the next one, keeps the queue going. Minimised too.
@@ -563,6 +661,7 @@ impl App {
                 self.tune_pause();
             }
         }
+        self.tune_fade();
         // Whichever was started last is the one heard.
         let video = self.embedded() || self.now.is_some() && matches!(&self.player, Some(Ok(p)) if !p.paused());
         if video && !self.tune.video && self.tune.playing {
@@ -608,14 +707,25 @@ impl App {
                 }
                 (Some(Ok(p)), Some((_, Ok(s)))) => {
                     let a = &s.audio[0];
-                    p.load(if small && !a.small_url.is_empty() { &a.small_url } else { &a.url }, "", t.kept.pos, exact);
+                    let url = if small && !a.small_url.is_empty() { &a.small_url } else { &a.url };
+                    // One kept as a file has its sound in it.
+                    let file = s.videos.first().filter(|_| url.is_empty()).map(|v| &v.url);
+                    p.load(file.unwrap_or(url), "", t.kept.pos, exact);
                     p.set_paused(false);
-                    t.loaded = song.id;
+                    t.loaded.clone_from(&song.id);
                     self.tune_sound();
+                    self.tune_parts(&song.id);
                 }
                 (_, Some((_, Err(e)))) if !t.asked.contains(&song.id) => {
                     log::warn!("{}: {e}", song.id);
-                    self.tune_failed();
+                    if crate::yt::took_for_bot(e) {
+                        // The next one would fare no better.
+                        let why = player::in_words(e);
+                        t.playing = false;
+                        self.say(why);
+                    } else {
+                        self.tune_failed();
+                    }
                 }
                 _ => {}
             }
@@ -655,6 +765,14 @@ impl App {
             t.fails = 0;
         }
         self.tune_sound();
+        if self.tune.playing && !ended {
+            self.tune_told();
+            if self.tune_cross() {
+                return;
+            }
+            self.tune_details(&song);
+        }
+        let ended = ended || self.tune_skip();
         let t = &mut self.tune;
         if t.kept.pos > 1.0 && t.seen != song.id {
             t.seen = song.id.clone();
@@ -683,8 +801,13 @@ impl App {
             self.spawn(async move { Msg::Tune(Got::List(turn, None, yt.music_queue(&last, &format!("RDAMVM{last}")).await)) });
         }
         if ended && self.tune.playing {
+            let sleeps = self.sleep.take_if(|s| *s == extras::Sleep::EndOfVideo).is_some();
             let t = &mut self.tune;
-            if t.kept.repeat == Repeat::One {
+            if sleeps {
+                // Tomorrow it goes on with the next one.
+                t.step(1);
+                self.tune_pause();
+            } else if t.kept.repeat == Repeat::One {
                 t.jump(t.kept.at);
             } else if !t.step(1) && !t.radio.1 {
                 t.playing = false;
@@ -696,11 +819,24 @@ impl App {
     }
 
     fn tune_fetch(&mut self, id: &str) {
+        if let Some(s) = self.downloads.streams(id) {
+            self.tune.streams.insert(id.to_owned(), (Instant::now(), Ok(s)));
+            return;
+        }
         let fresh = self.tune.streams.get(id).is_some_and(|(at, s)| at.elapsed() < if s.is_ok() { STREAMS_FRESH } else { Duration::from_secs(15) });
         if !fresh && self.tune.asked.insert(id.to_owned()) {
             let (yt, id) = (self.yt.clone(), id.to_owned());
             self.spawn(async move { Msg::Tune(Got::Streams(id.clone(), yt.streams(&id).await)) });
         }
+    }
+
+    /// A song opened by its link alone has no name: its radio, which starts with it, does.
+    fn tune_details(&mut self, song: &Song) {
+        if !song.title.is_empty() || !self.tune.asked.insert(format!("name {}", song.id)) {
+            return;
+        }
+        let (yt, id) = (self.yt.clone(), song.id.clone());
+        self.spawn(async move { Msg::Tune(Got::Name(yt.music_queue(&id, &format!("RDAMVM{id}")).await.unwrap_or_default().into_iter().find(|s| s.id == id))) });
     }
 
     /// The song can't be played: says so, and goes on unless nothing seems to.
@@ -715,7 +851,8 @@ impl App {
     }
 
     /// Gives the player the volume and the sound that Settings has, when they changed.
-    fn tune_sound(&mut self) {
+    pub(super) fn tune_sound(&mut self) {
+        let gain = self.tune.gain();
         let t = &mut self.tune;
         let Some(Ok(p)) = &t.player else { return };
         let (volume, muted, s) = (self.settings.volume, self.settings.muted, &self.settings.sound);
@@ -734,7 +871,7 @@ impl App {
                 p.set(name, value);
             }
         };
-        p.set("volume", &format!("{volume:.0}"));
+        p.set("volume", &format!("{:.0}", volume * gain));
         p.set("mute", if muted { "yes" } else { "no" });
         set("audio-pitch-correction", if s.keep_pitch { "yes" } else { "no" });
         set("pitch", &format!("{:.6}", 2f64.powf(s.pitch as f64 / 12.0)));
@@ -743,6 +880,7 @@ impl App {
         set("audio-device", device.unwrap_or("auto"));
         set("audio-exclusive", if s.exclusive { "yes" } else { "no" });
         let chain = if t.whole { Chain::new(s) } else { Chain::default() };
+        let chain = if t.kept.extra.quiet && t.more.silence { chain.quiet() } else { chain };
         if t.chain.as_ref() != Some(&chain) {
             t.unkept = chain.apply(p, t.chain.as_ref(), false).then(Instant::now);
             t.chain = Some(chain);
@@ -810,8 +948,50 @@ impl App {
                     }
                 }
                 Act::Watch(s) => {
-                    self.tune_leave_for(Page::Watch(Video { id: s.id, title: s.title, channel: s.artist, channel_id: s.artist_id, length: s.length, ..Default::default() }));
+                    self.tune_leave_for(Page::Watch(s.video()));
                 }
+                Act::Save(ids, name) => self.save_to(ids, &name),
+                Act::Keep(songs) => {
+                    for s in songs {
+                        self.keep(&s.video(), 0, 0);
+                    }
+                }
+                Act::Collect(..) | Act::Edit(..) if !self.signed_in() => self.sign_in(),
+                Act::Collect(list, on) => {
+                    if let Some(h) = self.tune.views.last_mut().and_then(|v| v.page.as_mut()?.head.as_mut()) {
+                        h.saved = Some(on);
+                    }
+                    let yt = self.yt.clone();
+                    self.spawn(async move { Msg::Changed(String::new(), yt.collect(&list, on).await) });
+                }
+                Act::Edit(list, name, delete) => self.tune.more.list = Some((list, name, delete)),
+                Act::Move(from, to) => self.tune.move_to(from, to),
+                Act::Mix => {
+                    if let Some(id) = self.tune.song().map(|s| s.id.clone()) {
+                        let (yt, turn) = (self.yt.clone(), self.tune.turn);
+                        self.spawn(async move { Msg::Tune(Got::Mix(turn, yt.music_queue(&id, &format!("RDAMVM{id}")).await)) });
+                    }
+                }
+                Act::Clear => {
+                    let k = &mut self.tune.kept;
+                    k.queue.truncate(k.at + 1);
+                }
+                Act::Refresh => {
+                    if let Some(i) = self.tune.views.last().map(|v| v.chip) {
+                        self.tune_acts(vec![Act::Chip(i)]);
+                    }
+                }
+                Act::Again => self.tune_again(),
+                Act::Sleep(s) => self.sleep = s,
+                Act::Full => {
+                    let on = !self.fullscreen && self.tune.song().is_some();
+                    if on {
+                        self.tune.open = true;
+                    }
+                    self.set_fullscreen(on);
+                }
+                Act::Mini => self.toggle_pip(),
+                Act::Flip => self.flip(),
                 Act::Like(id) if !self.signed_in() => {
                     log::debug!("{id}: a like needs an account");
                     self.sign_in();
@@ -906,8 +1086,19 @@ impl App {
     pub(super) fn tune_keys(&mut self, ctx: &egui::Context) {
         let tap = |k: Key| extras::tapped(ctx, k);
         let shift = extras::shifted(ctx);
+        // The list of commands has a field, so the keys are its own while it is open.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+            self.tune.more.palette = Some(Default::default());
+            return;
+        }
         if tap(Key::Escape) && !egui::Popup::is_any_open(ctx) {
+            if self.fullscreen {
+                return self.set_fullscreen(false);
+            }
             self.tune.open = false;
+        }
+        if tap(Key::F5) {
+            self.tune_acts(vec![Act::Refresh]);
         }
         if tap(Key::Slash) && !shift {
             self.focus_search();
@@ -926,6 +1117,12 @@ impl App {
         }
         if shift && tap(Key::P) {
             acts.push(Act::Prev);
+        }
+        if tap(Key::P) && !shift {
+            acts.push(Act::Mini);
+        }
+        if tap(Key::F) {
+            acts.push(Act::Full);
         }
         if tap(Key::M) {
             acts.push(Act::Mute);
@@ -1049,7 +1246,7 @@ mod tests {
         let key = app.tune.views[0].key;
         app.tune_got(Got::Page(key, false, Ok(page.clone())));
         app.tune.kept.queue = ["a", "b"].map(song).to_vec();
-        app.tune.lyrics = Some(("a".into(), Some(vec![(0.0, "One".into()), (5.0, "Two".into())])));
+        app.tune.lyrics = Some(("a".into(), Some(Lyrics { lines: vec![(0.0, "One".into()), (5.0, "Two".into())], timed: true, from: "LRCLIB", ..Default::default() })));
         let mut time = 0.0;
         for dark in [true, false] {
             ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
@@ -1082,6 +1279,59 @@ mod tests {
                     out.textures_delta.clear();
                     assert!(out.shapes.len() > if step == 4 { 3 } else { 20 }, "{step}: {}", out.shapes.len());
                 }
+            }
+            // Every theme, with its pages, player and lyrics.
+            let words = |upto| vec![crate::lyrics::Word { start: 0.0, end: 4.0, upto }];
+            app.tune.lyrics = Some(("a".into(), Some(Lyrics { lines: vec![(0.0, "One more".into()), (5.0, "Two".into()), (9.0, String::new())], timed: true, from: "LRCLIB", words: vec![words(8), words(3), Vec::new()] })));
+            app.tune.wash = Some(("a".into(), egui::ColorImage::filled([16, 9], Color32::from_rgb(200, 40, 60))));
+            for id in super::super::meetune_theme::ids() {
+                app.tune.kept.wear(super::super::meetune_theme::find(&id), 1400.0);
+                app.tune_theme();
+                for (size, tab) in [(vec2(760.0, 520.0), 0), (vec2(1400.0, 900.0), 1), (vec2(1400.0, 900.0), 2)] {
+                    (app.tune.open, app.tune.tab) = (tab < 2, tab % 2);
+                    time += 0.1;
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(time), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let area = Rect::from_min_size(pos2(0.0, 0.0), size);
+                        app.light(ui, &Glass::of(ui), area, false);
+                        app.rail(&mut ui.new_child(UiBuilder::new().max_rect(area.with_max_x(200.0))), 1.0);
+                        app.tune_page(&mut ui.new_child(UiBuilder::new().max_rect(area.with_min_x(200.0))));
+                        app.tune_bar(ui.ctx(), area.with_min_x(200.0));
+                    });
+                    out.textures_delta.clear();
+                    assert!(out.shapes.len() > 20, "{id}: {}", out.shapes.len());
+                }
+            }
+            app.tune.kept.wear(None, 1400.0);
+            app.tune_theme();
+            // Over everything: the list of commands, the boxes, the whole screen, the small window.
+            for step in 0..6 {
+                let size = if step == 5 { vec2(400.0, 112.0) } else { vec2(760.0, 520.0) };
+                (app.tune.open, app.tune.tab) = (step == 4, 2);
+                match step {
+                    0 => app.tune.more.palette = Some((String::new(), 0)),
+                    1 => app.tune.more.palette = Some(("full".into(), 0)),
+                    2 | 3 => app.tune.more.list = Some(("PL1".into(), "Mine".into(), step == 3)),
+                    _ => {}
+                }
+                for _ in 0..3 {
+                    time += 0.1;
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(time), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let area = Rect::from_min_size(pos2(0.0, 0.0), size);
+                        match step {
+                            4 => app.tune_full(ui, &Glass::of(ui), area),
+                            5 => app.tune_mini(ui, area),
+                            _ => {
+                                app.tune_palette(ui.ctx());
+                                app.tune_list_box(ui.ctx());
+                            }
+                        }
+                    });
+                    out.textures_delta.clear();
+                    assert!(out.shapes.len() > 6, "over {step}: {}", out.shapes.len());
+                }
+                (app.tune.more.palette, app.tune.more.list) = (None, None);
             }
             app.tune_back();
             app.tune_back();

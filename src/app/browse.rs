@@ -472,7 +472,11 @@ impl App {
                 let l = &self.list;
                 let rows = matches!(page, Page::Playlist { .. });
                 let pick = (l.found || matches!(page, Page::Feed("History", _))).then_some(self.only);
-                let items = pick.map_or(l.items.as_slice().into(), |p| only(&l.items, p));
+                let find = Some(l.find.trim().to_lowercase()).filter(|f| !f.is_empty() && matches!(page, Page::Feed(..)));
+                let items = match &find {
+                    Some(f) => l.items.iter().filter(|v| v.title.to_lowercase().contains(f)).cloned().collect(),
+                    None => pick.map_or(l.items.as_slice().into(), |p| only(&l.items, p)),
+                };
                 let tall = l.filters.shorts() || l.channel.as_ref().is_some_and(|c| c.tabs.get(c.tab).is_some_and(|t| t.0 == "Shorts"));
                 if let Some(a) = l.about.as_ref().filter(|_| l.channel.as_ref().is_some_and(|c| c.tab == ABOUT)) {
                     about(ui, &g, a);
@@ -531,6 +535,7 @@ impl App {
                     }
                 } else if nothing {
                     match page {
+                        _ if find.is_some() => notice(ui, &g, "Nothing found", "Other words may help.", None),
                         Page::Search(_) => notice(ui, &g, "Nothing found", "Other words may help, or fewer filters.", None),
                         _ => notice(ui, &g, "Nothing here", "There is nothing in this list yet.", None),
                     };
@@ -539,6 +544,56 @@ impl App {
             });
         });
         self.act(ui, hits);
+    }
+
+    /// The top of one of the account's lists.
+    pub(super) fn feed_head(&mut self, ui: &mut Ui, name: &str) {
+        pad(ui, |ui| {
+            let g = Glass::of(ui);
+            ui.add_space(20.0);
+            ui.heading(tr(name));
+            ui.add_space(14.0);
+            match name {
+                "History" => only_track(ui, &mut self.only),
+                "Playlists" => {
+                    find_field(ui, &g, 280.0_f32.min(ui.available_width()), &mut self.list.find, "Find a playlist");
+                    ui.add_space(20.0);
+                }
+                "Subscriptions" if !self.list.items.is_empty() => {
+                    let row = newest(&self.list.items);
+                    let mut opened = None;
+                    strip(ui, &g, "channels", "Channels", false, row.len(), 80.0, 96.0, |ui, i| {
+                        let v = row[i];
+                        let (r, _) = ui.allocate_exact_size(vec2(80.0, 96.0), Sense::hover());
+                        let resp = named(ui.interact(r, ui.scope_id().with(("channel", &v.channel_id)), Sense::click()), &v.channel).on_hover_text(&v.channel);
+                        g.state(ui.painter(), r, 14.0, g.text, &resp);
+                        let c = pos2(r.center().x, r.top() + 36.0);
+                        avatar(ui, &v.avatar, &v.channel, c, 56.0);
+                        let new = !self.met.contains(&v.id) && !self.history.iter().any(|h| h.id == v.id);
+                        if new {
+                            let at = c + vec2(20.0, 20.0);
+                            ui.painter().circle_filled(at, 8.0, g.solid);
+                            ui.painter().circle_filled(at, 5.5, g.accent);
+                        }
+                        let mut job = LayoutJob::simple_singleline(v.channel.clone(), FontId::proportional(12.5), if new { g.text } else { g.weak });
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(74.0);
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(c.x - galley.size().x / 2.0, r.top() + 72.0), galley, g.text);
+                        if resp.clicked() {
+                            opened = Some((v.id.clone(), Page::Channel { id: v.channel_id.clone(), name: v.channel.clone() }));
+                        }
+                    });
+                    if let Some((video, page)) = opened {
+                        // Enough for the newest of every channel followed; the oldest are forgotten.
+                        self.met.push(video);
+                        let over = self.met.len().saturating_sub(1000);
+                        self.met.drain(..over);
+                        self.open(page);
+                    }
+                }
+                _ => {}
+            }
+        });
     }
 
     pub(super) fn channel_page(&mut self, ui: &mut Ui, name: &str) {
@@ -599,13 +654,7 @@ impl App {
                             sideways("tabs").show(ui, |ui| go = g.track(ui, &names, picked));
                         }
                     });
-                    let (r, _) = ui.allocate_exact_size(vec2(field, 36.0), Sense::hover());
-                    ui.painter().rect_filled(r, 18.0, g.surf);
-                    paint_icon(ui, icon::SEARCH, pos2(r.left() + 20.0, r.center().y), 16.0, g.weak);
-                    let edit = ui.put(Rect::from_min_max(r.min + vec2(36.0, 4.0), r.max - vec2(12.0, 4.0)), TextEdit::singleline(&mut app.list.find).id(Id::unique("find")).hint_text(tr("In this channel")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
-                    if edit.has_focus() {
-                        ui.painter().rect_stroke(r, 18.0, egui::Stroke::new(1.0, g.weak), egui::StrokeKind::Inside);
-                    }
+                    let edit = find_field(ui, &g, field, &mut app.list.find, "In this channel");
                     find = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !app.list.find.trim().is_empty();
                 });
                 if !small && !sorts.is_empty() {
@@ -975,6 +1024,24 @@ pub(super) fn only_track(ui: &mut Ui, picked: &mut usize) {
     ui.add_space(20.0);
 }
 
+/// The newest video of each channel in a list that begins with the newest.
+fn newest(items: &[Video]) -> Vec<&Video> {
+    let mut seen = std::collections::HashSet::new();
+    items.iter().filter(|v| !v.channel_id.is_empty() && seen.insert(v.channel_id.as_str())).collect()
+}
+
+/// A round search field for what is on the page.
+fn find_field(ui: &mut Ui, g: &Glass, w: f32, text: &mut String, hint: &str) -> egui::Response {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+    ui.painter().rect_filled(r, 18.0, g.surf);
+    paint_icon(ui, icon::SEARCH, pos2(r.left() + 20.0, r.center().y), 16.0, g.weak);
+    let edit = ui.put(Rect::from_min_max(r.min + vec2(36.0, 4.0), r.max - vec2(12.0, 4.0)), TextEdit::singleline(text).id(Id::unique("find")).hint_text(tr(hint)).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER));
+    if edit.has_focus() {
+        ui.painter().rect_stroke(r, 18.0, egui::Stroke::new(1.0, g.weak), egui::StrokeKind::Inside);
+    }
+    edit
+}
+
 /// Those of `items` that `ONLY`'s `pick` is for. Among videos a Short's card lies down too.
 pub(super) fn only(items: &[Video], pick: usize) -> std::borrow::Cow<'_, [Video]> {
     let flat = |v: &Video| if v.kind == Kind::Short { plain(v) } else { v.clone() };
@@ -1245,6 +1312,13 @@ pub(super) fn setting(ui: &mut Ui, g: &Glass, title: &str, sub: &str, w: f32, ad
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_go_by_their_newest_video() {
+        let v = |id: &str, channel: &str| Video { id: id.into(), channel_id: channel.into(), ..Default::default() };
+        let all = [v("1", "a"), v("2", "b"), v("3", "a"), v("4", ""), v("5", "c")];
+        assert_eq!(newest(&all).iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["1", "2", "5"]);
+    }
 
     #[test]
     fn what_is_typed_or_pasted_leads_somewhere() {

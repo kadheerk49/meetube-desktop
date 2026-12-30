@@ -194,6 +194,8 @@ struct Target {
     tex: glow::Texture,
     size: [i32; 2],
     id: egui::TextureId,
+    /// What `colours` shrinks the picture into, once asked.
+    small: Option<(glow::Texture, glow::Framebuffer)>,
 }
 
 /// One mpv, reused for every video.
@@ -473,7 +475,7 @@ impl Player {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
             }
             let id = frame.register_native_glow_texture(tex);
-            self.target = Some(Target { fbo, tex, size: [0, 0], id });
+            self.target = Some(Target { fbo, tex, size: [0, 0], id, small: None });
         }
     }
 
@@ -510,26 +512,50 @@ impl Player {
         }
     }
 
-    /// The picture last drawn, a few pixels' worth: a small level of its own mipmaps, read back.
+    /// The picture last drawn, as 16x9 pixels. It is shrunk into a small texture of its own: mipmaps on
+    /// the one mpv draws into would be left at the old size when it is resized (#11).
     pub fn colours(&mut self, gl: &glow::Context) -> Option<egui::ColorImage> {
-        let t = self.target.as_ref()?;
-        let level = (t.size[0].max(t.size[1]) / 16).max(1).ilog2();
-        let [w, h] = t.size.map(|s| (s >> level).max(1));
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        // SAFETY: as in `render`; `px` holds the whole level, and the texture is put back to its first.
+        const LEVEL: i32 = 3;
+        const W: i32 = 16 << LEVEL;
+        const H: i32 = 9 << LEVEL;
+        let t = self.target.as_mut().filter(|t| t.size != [0, 0])?;
+        // Older ones have no blit.
+        if gl.version().major < 3 {
+            return None;
+        }
+        let mut px = [0u8; 16 * 9 * 4];
+        // SAFETY: as in `render`; `px` holds the whole level that is read.
         unsafe {
-            gl.bind_texture(glow::TEXTURE_2D, Some(t.tex));
+            let (tex, fbo) = match t.small {
+                Some(small) => small,
+                None => {
+                    let (tex, fbo) = (gl.create_texture().ok()?, gl.create_framebuffer().ok()?);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, LEVEL);
+                    for level in 0..=LEVEL {
+                        gl.tex_image_2d(glow::TEXTURE_2D, level, glow::RGBA8 as i32, W >> level, H >> level, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                    }
+                    *t.small.insert((tex, fbo))
+                }
+            };
+            let level = |at| gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), at);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            level(0);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(t.fbo));
+            // egui leaves its clip on, and a blit obeys it.
+            gl.disable(glow::SCISSOR_TEST);
+            gl.blit_framebuffer(0, 0, t.size[0], t.size[1], 0, 0, W, H, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.generate_mipmap(glow::TEXTURE_2D);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), level as i32);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            level(LEVEL);
             let whole = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             if whole {
                 gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-                gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+                gl.read_pixels(0, 0, 16, 9, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
             }
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), 0);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            whole.then(|| egui::ColorImage::from_rgb([w as usize, h as usize], &px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()))
+            whole.then(|| egui::ColorImage::from_rgb([16, 9], &px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>()))
         }
     }
 
@@ -544,6 +570,10 @@ impl Player {
             if let (Some(gl), Some(t)) = (gl, self.target.take()) {
                 gl.delete_framebuffer(t.fbo);
                 gl.delete_texture(t.tex);
+                if let Some((tex, fbo)) = t.small {
+                    gl.delete_framebuffer(fbo);
+                    gl.delete_texture(tex);
+                }
             }
             if !self.mpv.is_null() {
                 (self.api.terminate_destroy)(self.mpv);

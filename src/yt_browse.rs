@@ -148,6 +148,9 @@ impl Yt {
     }
 }
 
+/// What YouTube calls the page of the account's playlists.
+pub const PLAYLISTS: &str = "FEplaylist_aggregation";
+
 /// Everything in a response there is a card for, once each.
 pub fn items(r: &Value) -> Vec<Video> {
     let mut out: Vec<Video> = Vec::new();
@@ -173,7 +176,7 @@ pub fn items(r: &Value) -> Vec<Video> {
     out
 }
 
-fn page(r: &Value) -> Page {
+pub fn page(r: &Value) -> Page {
     // A channel's header holds tokens of its own (the About panel's), and a playlist's next
     // page an empty `contents`.
     let list = if r["contents"].is_object() && !r["onResponseReceivedActions"].is_array() { &r["contents"] } else { r };

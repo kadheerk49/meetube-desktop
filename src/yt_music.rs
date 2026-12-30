@@ -1,4 +1,4 @@
-//! YouTube Music for MeeTune: its pages, search, radio and lyrics. The requests are the ones
+//! YouTube Music for MeeTune: its pages, search and radio. The requests are the ones
 //! music.youtube.com makes, the way ytm-rs (now Aeri) by @grapedjuice asks them.
 
 use std::time::Duration;
@@ -26,6 +26,7 @@ pub struct Song {
     pub length: String,
     pub pic: String,
     pub liked: bool,
+    pub explicit: bool,
 }
 
 /// An album, a playlist or an artist: something that opens a page.
@@ -82,6 +83,10 @@ pub struct Head {
     /// An artist's channel, and whether the account is subscribed.
     pub channel: String,
     pub subscribed: bool,
+    /// Whether it is in the account's library, if it can be.
+    pub saved: Option<bool>,
+    /// A playlist of the account.
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -113,7 +118,7 @@ impl Yt {
         self.music_in(crate::lang::hl(), endpoint, body).await
     }
 
-    async fn music_in(&self, hl: &str, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
+    pub(crate) async fn music_in(&self, hl: &str, endpoint: &str, mut body: Value) -> anyhow::Result<Value> {
         let mut client = json!({"clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": hl, "gl": "US"});
         let visitor = self.visitor().await?;
         client["visitorData"] = visitor.into();
@@ -197,22 +202,6 @@ impl Yt {
         Ok(out)
     }
 
-    /// A song's lines and when each is sung, from LRCLIB. Empty when it has none.
-    pub async fn lyrics(&self, song: &Song, secs: f64) -> anyhow::Result<Vec<(f64, String)>> {
-        // Other languages may have the artist's name translated, and lyrics are filed under the real one.
-        let real = match crate::lang::hl() {
-            "en" => None,
-            _ => self.music_in("en", "next", json!({"videoId": song.id})).await.ok().and_then(|r| queue(&r).0.into_iter().find(|s| s.id == song.id)),
-        };
-        let song = real.as_ref().unwrap_or(song);
-        let req = self.http.get("https://lrclib.net/api/search").query(&[("track_name", plain(&song.title)), ("artist_name", song.artist.split([',', '&']).next().unwrap_or_default().trim())]).header("User-Agent", WEB_UA);
-        let r: Value = req.timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?;
-        let off = |v: &Value| (v["duration"].as_f64().unwrap_or(f64::MAX) - secs).abs();
-        // Another cut of the song would run ahead of it, or behind.
-        let near = r.as_array().into_iter().flatten().filter(|v| v["syncedLyrics"].is_string() && (secs == 0.0 || off(v) < 4.0));
-        Ok(near.min_by(|a, b| off(a).total_cmp(&off(b))).map(|v| lrc(v["syncedLyrics"].as_str().unwrap_or_default())).unwrap_or_default())
-    }
-
     /// A cover's colours, a few pixels' worth.
     pub async fn cover_colours(&self, pic: &str) -> anyhow::Result<egui::ColorImage> {
         let bytes = self.http.get(crate::covers::sized(pic, 88.0)).timeout(Duration::from_secs(8)).send().await?.error_for_status()?.bytes().await?;
@@ -221,34 +210,9 @@ impl Yt {
     }
 }
 
-/// A title without its "(Official Video)" or "[4K]", which no lyrics are filed under.
-fn plain(title: &str) -> &str {
-    let end = title.find(['(', '[']).filter(|&i| i > 0).unwrap_or(title.len());
-    title[..end].trim()
-}
-
-fn lrc(s: &str) -> Vec<(f64, String)> {
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let (mut rest, mut at) = (line.trim(), Vec::new());
-        while let Some((stamp, r)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            rest = r.trim();
-            if let Some((m, s)) = stamp.split_once(':')
-                && let (Ok(m), Ok(s)) = (m.parse::<f64>(), s.parse::<f64>())
-            {
-                at.push(m * 60.0 + s);
-                at.retain(|t| t.is_finite() && *t >= 0.0);
-            }
-        }
-        out.extend(at.into_iter().map(|t| (t, rest.to_owned())));
-    }
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out
-}
-
 const BROWSE: &str = "/navigationEndpoint/browseEndpoint";
 
-fn list(v: &Value) -> &[Value] {
+pub(crate) fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -332,6 +296,23 @@ fn liked(v: &Value) -> bool {
     on
 }
 
+fn explicit(v: &Value) -> bool {
+    let mut on = false;
+    walk(v, &mut |k, b| on |= k == "iconType" && b == "MUSIC_EXPLICIT_BADGE");
+    on
+}
+
+/// Whether what `v` is the head of is in the account's library.
+fn saved(v: &Value) -> Option<bool> {
+    let mut out = None;
+    walk(v, &mut |k, b| {
+        if k == "toggleButtonRenderer" && matches!(b["defaultIcon"]["iconType"].as_str(), Some("BOOKMARK_BORDER" | "LIBRARY_ADD")) {
+            out = Some(b["isToggled"] == true);
+        }
+    });
+    out
+}
+
 /// A row: a song, or in a search also an artist, an album or a playlist.
 fn row(v: &Value) -> Option<Item> {
     let cols: Vec<&Value> = list(&v["flexColumns"]).iter().map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]).collect();
@@ -345,7 +326,7 @@ fn row(v: &Value) -> Option<Item> {
         let sub = cols[1..].iter().map(|c| text(c)).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" • ");
         return card(v, text(name), sub, v.pointer(BROWSE)?);
     };
-    let mut s = Song { id: id.to_owned(), title: text(name), pic: pic(&v["thumbnail"]), liked: liked(&v["menu"]), ..Default::default() };
+    let mut s = Song { id: id.to_owned(), title: text(name), pic: pic(&v["thumbnail"]), liked: liked(&v["menu"]), explicit: explicit(&v["badges"]), ..Default::default() };
     credits(&mut s, cols[1..].iter().copied().chain(list(&v["fixedColumns"]).iter().map(|c| &c["musicResponsiveListItemFixedColumnRenderer"]["text"])));
     Some(Item::Song(s))
 }
@@ -357,7 +338,7 @@ fn item(v: &Value) -> Option<Item> {
         "musicTwoRowItemRenderer" => {
             let (title, nav) = (text(&v["title"]), &v["navigationEndpoint"]);
             if let Some(id) = nav["watchEndpoint"]["videoId"].as_str() {
-                let mut s = Song { id: id.to_owned(), title, pic: pic(&v["thumbnailRenderer"]), ..Default::default() };
+                let mut s = Song { id: id.to_owned(), title, pic: pic(&v["thumbnailRenderer"]), explicit: explicit(&v["subtitleBadges"]), ..Default::default() };
                 credits(&mut s, std::iter::once(&v["subtitle"]));
                 return Some(Item::Song(s));
             }
@@ -413,7 +394,7 @@ fn shelves(v: &Value, out: &mut Page) {
                         if id.is_empty() {
                             s.items.extend(card(v, title, text(&v["subtitle"]), &nav["browseEndpoint"]));
                         } else {
-                            let mut song = Song { id, title, pic: pic(&v["thumbnail"]), ..Default::default() };
+                            let mut song = Song { id, title, pic: pic(&v["thumbnail"]), explicit: explicit(&v["subtitleBadges"]), ..Default::default() };
                             credits(&mut song, std::iter::once(&v["subtitle"]));
                             s.items.push(Item::Song(song));
                         }
@@ -480,10 +461,15 @@ fn page(r: &Value) -> Page {
                 play: play(&v["buttons"]),
                 channel: str_at(&sub["channelId"]),
                 subscribed: sub["subscribed"] == true,
+                saved: saved(&v["buttons"]),
+                own: false,
             });
         }
         _ => {}
     });
+    if let Some(h) = &mut out.head {
+        walk(r, &mut |k, _| h.own |= k == "musicEditablePlaylistDetailHeaderRenderer");
+    }
     for part in ["contents", "continuationContents", "onResponseReceivedActions"] {
         // A page that goes on also repeats an empty frame of itself.
         shelves(&r[part], &mut out);
@@ -508,7 +494,7 @@ fn page(r: &Value) -> Page {
 }
 
 /// The songs of a queue, and where it goes on.
-fn queue(r: &Value) -> (Vec<Song>, Option<String>) {
+pub(crate) fn queue(r: &Value) -> (Vec<Song>, Option<String>) {
     let (mut out, mut next) = (Vec::new(), None);
     walk(r, &mut |k, v| {
         if k != "playlistPanelRenderer" && k != "playlistPanelContinuation" {
@@ -519,7 +505,7 @@ fn queue(r: &Value) -> (Vec<Song>, Option<String>) {
             // One that is there as a song and as a video is in it once, as what the list has.
             let v = v.pointer("/playlistPanelVideoWrapperRenderer/primaryRenderer").unwrap_or(v);
             let v = &v["playlistPanelVideoRenderer"];
-            let mut s = Song { id: str_at(&v["videoId"]), title: text(&v["title"]), pic: pic(&v["thumbnail"]), length: time(&text(&v["lengthText"])).unwrap_or_default(), liked: liked(&v["menu"]), ..Default::default() };
+            let mut s = Song { id: str_at(&v["videoId"]), title: text(&v["title"]), pic: pic(&v["thumbnail"]), length: time(&text(&v["lengthText"])).unwrap_or_default(), liked: liked(&v["menu"]), explicit: explicit(&v["badges"]), ..Default::default() };
             credits(&mut s, std::iter::once(&v["longBylineText"]));
             if !s.id.is_empty() && !out.iter().any(|o: &Song| o.id == s.id) {
                 out.push(s);
@@ -610,12 +596,6 @@ mod tests {
         assert_eq!((s.artist.as_str(), s.length.as_str()), ("Кино", "4:46"));
     }
 
-    #[test]
-    fn lyrics_are_lines_in_time() {
-        assert_eq!(lrc("[ar: Who]\n[00:12.50] One\n[01:02.00][00:01.00]Two\nno time\n[00:nan] x\n[-1:00] y"), [(1.0, "Two".to_owned()), (12.5, "One".into()), (62.0, "Two".into())]);
-        assert_eq!((plain("Song (Official Video)"), plain("(What) Now")), ("Song", "(What) Now"));
-    }
-
     /// Asks YouTube Music: `cargo test music_answers -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "asks YouTube"]
@@ -653,7 +633,6 @@ mod tests {
         let radio = yt.music_queue("J7p4bzqLvCw", "RDAMVMJ7p4bzqLvCw").await.unwrap();
         println!("radio {} {:?}", radio.len(), radio[1]);
         assert!(radio.len() > 20 && !radio[1].artist.is_empty() && !radio[1].length.is_empty());
-        assert!(yt.lyrics(&radio[0], 200.0).await.unwrap().len() > 10);
         assert!(yt.streams(&radio[1].id).await.unwrap().audio[0].url.starts_with("https"));
     }
 }

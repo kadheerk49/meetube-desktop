@@ -51,6 +51,16 @@ impl Downloads {
     }
 }
 
+impl Downloads {
+    /// What is here as sound alone, as a page of MeeTune.
+    pub(super) fn music(&self) -> crate::yt_music::Page {
+        use crate::yt_music::{Item as Row, Page, Shape, Shelf, Song};
+        let song = |v: &Video| Song { id: v.id.clone(), title: v.title.clone(), artist: v.channel.clone(), artist_id: v.channel_id.clone(), length: v.length.clone(), pic: v.thumb(), ..Default::default() };
+        let items: Vec<Row> = self.items.iter().filter(|i| i.height == 0 && i.size.is_some()).map(|i| Row::Song(song(&i.video))).collect();
+        Page { shelves: if items.is_empty() { Vec::new() } else { vec![Shelf { items, shape: Shape::List, ..Default::default() }] }, ..Default::default() }
+    }
+}
+
 impl Item {
     fn streams(&self) -> Streams {
         let video = yt::VideoStream { url: self.file.to_string_lossy().into_owned(), height: self.height, fps: 30, ..Default::default() };

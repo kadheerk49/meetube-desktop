@@ -80,6 +80,30 @@ pub(super) fn shifted(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.shift)))
 }
 
+/// The sleep timer in a menu; `end`: what its last choice is called. What was picked.
+pub(super) fn sleep_menu(ui: &mut Ui, g: &Glass, now: Option<Sleep>, end: &str) -> Option<Option<Sleep>> {
+    let left = match now {
+        Some(Sleep::At(t)) => trf!("{} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
+        Some(Sleep::EndOfVideo) => tr(end).to_owned(),
+        None => tr("Off").to_owned(),
+    };
+    let mut out = None;
+    g.menu_flyout(ui, icon::MOON, &trf!("Sleep timer    {}", left), |ui| {
+        if glass::menu_option(ui, now.is_none(), tr("Off")).clicked() {
+            out = Some(None);
+        }
+        for m in [10, 15, 20, 30, 45, 60] {
+            if ui.button(trf!("{} minutes", m)).clicked() {
+                out = Some(Some(Sleep::At(Instant::now() + Duration::from_secs(m * 60))));
+            }
+        }
+        if glass::menu_option(ui, now == Some(Sleep::EndOfVideo), tr(end)).clicked() {
+            out = Some(Some(Sleep::EndOfVideo));
+        }
+    });
+    out
+}
+
 impl App {
     /// Says `text` in the middle of the video for a moment.
     pub(super) fn flash(&mut self, icon: Option<Icon>, text: String) {
@@ -166,6 +190,9 @@ impl App {
             self.keys_open = !r.should_close();
         }
         self.link_box(ctx);
+        self.save_box(ctx);
+        self.tune_palette(ctx);
+        self.tune_list_box(ctx);
         self.show_notice(ctx);
     }
 
@@ -264,7 +291,7 @@ impl App {
 
     /// The window shrinks to the video, on top of every other; or goes back to what it was.
     pub(super) fn toggle_pip(&mut self) {
-        let Some(n) = self.normal.filter(|_| self.now.is_some()) else { return };
+        let Some(n) = self.normal.filter(|_| if self.tune.on { self.tune.song().is_some() } else { self.now.is_some() }) else { return };
         let send = |cmds: Vec<Cmd>| cmds.into_iter().for_each(|c| self.ctx.send_viewport_cmd(c));
         if self.pip {
             send(vec![Cmd::WindowLevel(WindowLevel::Normal), Cmd::Decorations(true), Cmd::InnerSize(n.size), Cmd::OuterPosition(n.at), Cmd::MinInnerSize(MIN)]);
@@ -273,8 +300,10 @@ impl App {
             }
         } else {
             // In the bottom right of the screen the window is on, or of the window.
+            // A song needs no more than a strip.
+            let (size, least) = if self.tune.on { (vec2(400.0, 112.0), vec2(280.0, 96.0)) } else { (PIP, vec2(240.0, 135.0)) };
             let corner = self.ctx.input(|i| i.viewport().outer_rect).map_or(n.at + n.size, |r| r.max);
-            send(vec![Cmd::Fullscreen(false), Cmd::Maximized(false), Cmd::MinInnerSize(vec2(240.0, 135.0)), Cmd::Decorations(false), Cmd::InnerSize(PIP), Cmd::OuterPosition(corner - PIP - vec2(24.0, 24.0)), Cmd::WindowLevel(WindowLevel::AlwaysOnTop)]);
+            send(vec![Cmd::Fullscreen(false), Cmd::Maximized(false), Cmd::MinInnerSize(least), Cmd::Decorations(false), Cmd::InnerSize(size), Cmd::OuterPosition(corner - size - vec2(24.0, 24.0)), Cmd::WindowLevel(WindowLevel::AlwaysOnTop)]);
             self.fullscreen = false;
         }
         self.pip = !self.pip;

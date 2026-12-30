@@ -494,6 +494,9 @@ impl App {
                 if ui.button(tr(if saved { "Remove from Watch later" } else { "Watch later" })).clicked() {
                     self.toggle_saved(&full);
                 }
+                if account::CAN_SIGN_IN && ui.button(tr("Save to playlist")).clicked() {
+                    self.save_to(vec![video.id.clone()], "");
+                }
                 if transcript && ui.button(tr("Transcript")).clicked() {
                     self.side_tab = TRANSCRIPT;
                 }
@@ -844,6 +847,9 @@ fn related_list(ui: &mut Ui, items: &[Video], saved: &[Video], hits: &mut Hits) 
             let url = format!("https://www.youtube.com/watch?v={}", v.id);
             if ui.button(tr(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" })).clicked() {
                 hits.save = Some(v.clone());
+            }
+            if account::CAN_SIGN_IN && ui.button(tr("Save to playlist")).clicked() {
+                hits.put = Some(v.id.clone());
             }
             if ui.button(tr("Open in browser")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&url));

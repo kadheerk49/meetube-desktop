@@ -29,12 +29,17 @@ mod downloads;
 #[cfg(windows)]
 mod embed;
 mod extras;
+#[cfg(windows)]
+mod media;
 mod meetune;
 mod meetune_look;
+mod meetune_more;
+mod meetune_theme;
 mod meetune_ui;
 mod player;
 mod queue;
 mod remote;
+mod save_to;
 mod seekhead;
 mod shorts;
 mod sound;
@@ -114,12 +119,17 @@ enum Msg {
     Update(anyhow::Result<Option<Update>>, bool),
     /// A phone asks for something.
     Phone(crate::lounge::Cmd),
+    /// A media key, or a button in Windows' own panel.
+    #[cfg(windows)]
+    Key(windows::Media::SystemMediaTransportControlsButton),
     /// The download of this number is done: how large its file is.
     Kept(u64, anyhow::Result<u64>),
     /// Its installer, downloaded.
     Installer(anyhow::Result<std::path::PathBuf>),
     /// A like, a subscription or a save about this video got to YouTube, or didn't.
     Changed(String, anyhow::Result<()>),
+    /// The account's playlists, for these videos.
+    Lists(Vec<String>, anyhow::Result<Vec<crate::playlists::Own>>),
     /// For MeeTune.
     Tune(meetune::Got),
 }
@@ -299,7 +309,12 @@ pub struct App {
     #[cfg(windows)]
     embed: Option<(String, Option<embed::Embed>)>,
     embed_at: Option<(String, Rect)>,
+    #[cfg(windows)]
+    media: media::Media,
     pinned: Vec<Video>,
+    /// The newest videos of followed channels when they were last opened from Subscriptions, whose
+    /// row has a dot at the others.
+    met: Vec<String>,
     settings: Settings,
     /// What YouTube picked for the account, as Home's chips, and where each starts.
     topics: Vec<(String, String)>,
@@ -308,6 +323,8 @@ pub struct App {
     later: Vec<Video>,
     /// Something to tell, and since when.
     notice: Option<(String, f64)>,
+    /// What is being saved to a playlist.
+    save_to: Option<save_to::SaveTo>,
     /// A newer version, and whether it is on its way (or being asked about).
     update: Option<Update>,
     updating: bool,
@@ -410,12 +427,16 @@ impl App {
             #[cfg(windows)]
             embed: None,
             embed_at: None,
+            #[cfg(windows)]
+            media: Default::default(),
             pinned: get("pinned").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            met: get("met").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             settings,
             account: None,
             signing_in: false,
             later: Vec::new(),
             notice: None,
+            save_to: None,
             topics: Vec::new(),
             spare: None,
             preview: None,
@@ -446,6 +467,9 @@ impl App {
         app.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         if app.signed_in() {
             app.load_account();
+        }
+        if app.tune.kept.extra.first {
+            app.swap();
         }
         app
     }
@@ -621,15 +645,23 @@ impl App {
 
     /// The watch page's details and streams for `id`, unless already here or on the way.
     fn fetch(&mut self, id: &str) {
-        if !self.watches.contains_key(id) && self.fetching.insert(format!("w{id}")) {
-            let (yt, id) = (self.yt.clone(), id.to_owned());
-            self.spawn(async move { Msg::Watch(id.clone(), yt.watch(&id).await) });
-        }
+        self.fetch_about(id);
         // One that failed is asked again after a while, not on every frame.
         let fresh = self.streams.get(id).is_some_and(|(at, s)| at.elapsed() < if s.is_ok() { STREAMS_FRESH } else { Duration::from_secs(15) });
+        // Nor while YouTube's own player has it: an answer now would cut it off.
+        #[cfg(windows)]
+        let fresh = fresh || matches!(&self.embed, Some((i, Some(_))) if i == id);
         if !fresh && self.fetching.insert(format!("s{id}")) {
             let (yt, id) = (self.yt.clone(), id.to_owned());
             self.spawn(async move { Msg::Streams(id.clone(), yt.streams(&id).await) });
+        }
+    }
+
+    /// What is around a video: its text, its comments, what comes next.
+    fn fetch_about(&mut self, id: &str) {
+        if !self.watches.contains_key(id) && self.fetching.insert(format!("w{id}")) {
+            let (yt, id) = (self.yt.clone(), id.to_owned());
+            self.spawn(async move { Msg::Watch(id.clone(), yt.watch(&id).await) });
         }
     }
 
@@ -673,7 +705,7 @@ impl App {
             let id = video.id.clone();
             if self.settings.sponsorblock {
                 let (yt, id) = (self.yt.clone(), id.clone());
-                self.spawn(async move { Msg::Segments(id.clone(), yt.segments(&id).await.unwrap_or_default()) });
+                self.spawn(async move { Msg::Segments(id.clone(), yt.segments(&id, r#"["sponsor","selfpromo","interaction"]"#).await.unwrap_or_default()) });
             }
             if !self.votes.contains_key(&id) {
                 let (yt, id) = (self.yt.clone(), id.clone());
@@ -827,9 +859,12 @@ impl App {
                 Msg::Later(v) => self.later = v,
                 Msg::Update(u, asked) => self.found_update(u, asked),
                 Msg::Phone(c) => self.obey_phone(c),
+                #[cfg(windows)]
+                Msg::Key(b) => self.media_key(b),
                 Msg::Kept(key, done) => self.kept(key, done),
                 Msg::Installer(f) => self.install_update(f),
                 Msg::Changed(id, done) => self.changed(&id, done),
+                Msg::Lists(ids, lists) => self.lists_got(&ids, lists),
                 _ => {}
             }
         }
@@ -1186,13 +1221,15 @@ impl App {
         }
         rows.push((icon::DOWNLOAD, icon::DOWNLOAD, "Downloads", Page::Downloads));
         rows.retain(|r| r.3 != Page::Shorts || !self.settings.hide_shorts);
+        // Closer together in a low window.
+        let step = ((rect.height() - 44.0 - PAD - 100.0) / rows.len() as f32).min(48.0);
         for (off, on, label, target) in rows {
             let here = page == target || (target == Page::Shorts && matches!(page, Page::Short(_)));
-            let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 44.0));
+            let row = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), step - 4.0));
             if rail_item(ui, &g, row, label, here, open, |ui, c, ink| paint_icon(ui, if here { on } else { off }, c, 22.0, ink)).clicked() {
                 self.go(target);
             }
-            y += 48.0;
+            y += step;
         }
         let settings = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 44.0), rect.max);
         if rail_item(ui, &g, settings, "Settings", matches!(page, Page::Settings(_)), open, |ui, c, ink| {
@@ -1287,6 +1324,9 @@ impl App {
         if let Some(v) = hits.save {
             self.toggle_saved(&v);
         }
+        if let Some(id) = hits.put {
+            self.save_to(vec![id], "");
+        }
         if let Some(v) = hits.keep {
             self.keep(&v, self.settings.max_height, 0);
         }
@@ -1378,7 +1418,7 @@ impl App {
 
     /// The window under everything, lit by the video being watched or the card under the pointer.
     fn light(&mut self, ui: &Ui, g: &Glass, win: Rect, watching: bool) {
-        let now = ui.input(|i| i.time);
+        let (now, themed) = (ui.input(|i| i.time), self.tune.on && glass::theme().is_some());
         let (every, mut picture, mut from, mut ease) = (AMBIENT[self.settings.ambient_speed.min(AMBIENT.len() - 1)].1, None, None, 0.35);
         if watching && self.settings.ambient {
             if let (Some(Ok(p)), Some(gl), Some(n)) = (&mut self.player, &self.gl, &self.now) {
@@ -1401,7 +1441,8 @@ impl App {
                 ui.ctx().request_repaint_after(Duration::from_secs_f64(HOLD - (now - at)));
             }
         }
-        self.backdrop.show(ui, g, win, picture, from, ease);
+        self.backdrop.show(ui, g, win, picture.filter(|_| !themed), from, ease);
+        self.tune_back_drop(ui, g, win);
     }
 }
 
@@ -1427,11 +1468,14 @@ impl eframe::App for App {
         self.pump();
         self.follow_playback();
         self.tune_follow();
+        self.tune_theme();
         #[cfg(windows)]
         self.mind_voice();
         let ended = matches!(&self.player, Some(Ok(p)) if p.ended());
         self.count_down(ended, Instant::now());
         self.tell_phones();
+        #[cfg(windows)]
+        self.tell_windows(frame);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1477,8 +1521,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(60.0, 40.0)));
         }
         if self.pip {
-            self.pip_view(ui, win);
+            if self.tune.on { self.tune_mini(ui, win) } else { self.pip_view(ui, win) }
             return;
+        }
+        if self.fullscreen && self.tune.on {
+            return self.tune_full(ui, &g, win);
         }
         if self.fullscreen {
             ui.painter().rect_filled(win, 0.0, Color32::BLACK);
@@ -1539,16 +1586,7 @@ impl eframe::App for App {
             Page::Home => self.home(ui),
             Page::Search(q) => self.search_page(ui, q),
             Page::Playlist { title, .. } => self.playlist_page(ui, title),
-            Page::Feed(name, _) => self.list_view(ui, |app, ui, _| {
-                pad(ui, |ui| {
-                    ui.add_space(20.0);
-                    ui.heading(tr(name));
-                    ui.add_space(14.0);
-                    if *name == "History" {
-                        browse::only_track(ui, &mut app.only);
-                    }
-                });
-            }),
+            Page::Feed(name, _) => self.list_view(ui, |app, ui, _| app.feed_head(ui, name)),
             Page::Watch(v) => self.watch_page(ui, v, side.is_some(), &backdrop),
             Page::Shorts => self.shorts_wait(ui),
             Page::Short(v) => self.short_page(ui, v, &backdrop),
@@ -1558,7 +1596,8 @@ impl eframe::App for App {
             Page::Downloads => self.downloads_page(ui),
             Page::Settings(part) => self.settings_page(ui, part),
         });
-        if !watching && !matches!(page, Page::Short(_)) {
+        // Its top is the window's own ground, which a theme's background is over.
+        if !watching && !matches!(page, Page::Short(_)) && !(self.tune.on && self.tune.back.over) {
             backdrop.fade_top(ui.painter(), area);
         }
         if let (Some(rect), Page::Watch(v)) = (side, &page) {
@@ -1579,7 +1618,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let [tube, tune] = self.tune.recents(&self.recent);
-        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(tube)), ("meetune_recent", serde_json::to_string(tune)), ("meetune", serde_json::to_string(&self.tune.kept)), ("downloads", serde_json::to_string(&self.downloads.items)), ("settings", serde_json::to_string(&self.settings))] {
+        for (key, value) in [("history", serde_json::to_string(&self.history)), ("saved", serde_json::to_string(&self.saved)), ("pinned", serde_json::to_string(&self.pinned)), ("met", serde_json::to_string(&self.met)), ("left", serde_json::to_string(&self.left)), ("recent", serde_json::to_string(tube)), ("meetune_recent", serde_json::to_string(tune)), ("meetune", serde_json::to_string(&self.tune.kept)), ("downloads", serde_json::to_string(&self.downloads.items)), ("settings", serde_json::to_string(&self.settings))] {
             if let Ok(v) = value {
                 storage.set_string(key, v);
             }
@@ -1614,11 +1653,24 @@ fn bare(ui: &mut Ui, id: &str, rect: Rect, add: impl FnOnce(&mut Ui)) {
 /// A row of the rail: what `mark` draws, and the label as far as the rail is `open`.
 fn rail_item(ui: &mut Ui, g: &Glass, rect: Rect, label: &str, on: bool, open: f32, mark: impl FnOnce(&Ui, egui::Pos2, Color32)) -> egui::Response {
     let resp = named(ui.interact(rect, ui.scope_id().with(("rail", label)), Sense::click()), label);
-    if on {
-        ui.painter().rect_filled(rect, 22.0, g.hov);
+    let (nav, r) = glass::theme().map_or((glass::Nav::Pill, 22.0), |t| (t.nav, t.nav_radius));
+    if on && nav != glass::Nav::Text {
+        ui.painter().rect_filled(rect, r, match nav {
+            glass::Nav::Inverse => g.text,
+            glass::Nav::Accent => g.accent,
+            _ => g.hov,
+        });
+        if nav == glass::Nav::Bar {
+            ui.painter().rect_filled(Rect::from_center_size(rect.left_center() + vec2(2.0, 0.0), vec2(3.0, 18.0)), 1.5, g.accent);
+        }
     }
-    g.state(ui.painter(), rect, 22.0, g.text, &resp);
-    let ink = if on || resp.hovered() { g.text } else { g.weak };
+    g.state(ui.painter(), rect, r, g.text, &resp);
+    let ink = match nav {
+        glass::Nav::Inverse if on => g.base,
+        glass::Nav::Accent if on => INK,
+        _ if on || resp.hovered() => g.text,
+        _ => g.weak,
+    };
     mark(ui, pos2(rect.left() + 22.0, rect.center().y), ink);
     if open == 0.0 {
         return resp.on_hover_text(tr(label));
@@ -1650,6 +1702,8 @@ struct Hits {
     open: Option<Video>,
     /// Onto Watch later, or off it.
     save: Option<Video>,
+    /// Into a playlist.
+    put: Option<String>,
     /// Into the queue; true: at its front.
     queue: Option<(Video, bool)>,
     /// Onto the disk.
@@ -1738,6 +1792,9 @@ fn card_menu(ui: &mut Ui, v: &Video, saved: &[Video], hits: &mut Hits, resp: &eg
         }
         if !list && ui.button(tr(if saved.iter().any(|s| s.id == v.id) { "Remove from Watch later" } else { "Watch later" })).clicked() {
             hits.save = Some(v.clone());
+        }
+        if !list && account::CAN_SIGN_IN && ui.button(tr("Save to playlist")).clicked() {
+            hits.put = Some(v.id.clone());
         }
         if !list && v.length != "LIVE" && ui.button(tr("Download")).clicked() {
             hits.keep = Some(v.clone());

@@ -251,6 +251,9 @@ pub fn response(filters: &[Biquad], hz: f64) -> f64 {
     filters.iter().map(|f| f.at(hz)).sum()
 }
 
+/// Its times are the file's own, or the position would fall behind with every silence.
+const SILENCE: &str = "silenceremove=stop_periods=-1:stop_duration=1:stop_silence=0.5:stop_threshold=-50dB:timestamp=copy";
+
 /// A filter chain: what to give mpv's `af`, and the values in it that can be changed while it plays.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chain {
@@ -323,6 +326,21 @@ impl Chain {
         c.add(",alimiter@lim=limit=0.95:level=0:attack=5:release=80:latency=1:level_in=");
         c.value("alimiter@lim", "level_in", 10f64.powf(s.boost_db() / 20.0));
         c
+    }
+
+    /// Without the silences: what is quieter than a whisper for over a second is cut to half of one.
+    pub fn quiet(mut self) -> Self {
+        for text in [&mut self.graph, &mut self.form] {
+            *text = if text.is_empty() { SILENCE.into() } else { format!("{SILENCE},{text}") };
+        }
+        self
+    }
+
+    /// Whether this libmpv can do that. Asked before anything plays, as `missing` is.
+    pub fn can_quiet(p: &crate::mpv::Player) -> bool {
+        let can = p.set("af", &format!("lavfi=[{SILENCE}]"));
+        p.set("af", "");
+        can
     }
 
     fn af(&self) -> String {

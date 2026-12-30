@@ -112,6 +112,11 @@ const GROUNDS: [&str; 5] = ["None", "Black", "White", "Red", "Glass"];
 /// The font or picture file picked in the system's dialog, which has a thread of its own.
 static PICKED: Mutex<Option<String>> = Mutex::new(None);
 
+/// The file picked, if it ends in `end`.
+pub(super) fn picked(end: &str) -> Option<std::path::PathBuf> {
+    PICKED.lock().unwrap().take_if(|f| std::path::Path::new(f).extension().is_some_and(|e| e.eq_ignore_ascii_case(end))).map(Into::into)
+}
+
 impl App {
     /// The look the settings have, everywhere but the fonts and the icon.
     pub(super) fn apply_look(&self) {
@@ -287,14 +292,14 @@ impl App {
                     match (i == yours, file.is_some()) {
                         (false, _) => look.font = i,
                         (true, true) => look.font = 2,
-                        (true, false) => browse_file(ui.ctx().clone(), false),
+                        (true, false) => browse_file(ui.ctx().clone(), "Fonts (TTF, OTF)", "*.ttf;*.otf", "Choose a font"),
                     }
                 }
             });
             if look.font == 2 && cfg!(windows) {
                 setting(ui, g, "Font file", "", 130.0, |ui| {
                     if g.tonal(ui, None, "Choose…").clicked() {
-                        browse_file(ui.ctx().clone(), false);
+                        browse_file(ui.ctx().clone(), "Fonts (TTF, OTF)", "*.ttf;*.otf", "Choose a font");
                     }
                 });
             }
@@ -396,14 +401,14 @@ impl App {
                 })
             });
             match picked.inner {
-                Some(seekhead::PICTURE) if file.is_none() => browse_file(ui.ctx().clone(), true),
+                Some(seekhead::PICTURE) if file.is_none() => browse_file(ui.ctx().clone(), "Pictures (PNG, JPEG, WebP)", "*.png;*.jpg;*.jpeg;*.webp", "Choose a picture"),
                 Some(i) => look.thumb = i,
                 None => {}
             }
             if look.thumb == seekhead::PICTURE && cfg!(windows) {
                 setting(ui, g, "Picture", &file.unwrap_or_default(), 130.0, |ui| {
                     if g.tonal(ui, None, "Choose…").clicked() {
-                        browse_file(ui.ctx().clone(), true);
+                        browse_file(ui.ctx().clone(), "Pictures (PNG, JPEG, WebP)", "*.png;*.jpg;*.jpeg;*.webp", "Choose a picture");
                     }
                 });
             }
@@ -459,13 +464,14 @@ impl App {
     }
 }
 
-/// The system's dialog for a font, or a picture; the answer is in `PICKED`.
-fn browse_file(ctx: egui::Context, picture: bool) {
+/// The system's dialog for a file of a `kind` that ends so ("*.ttf;*.otf"); the answer is in `PICKED`.
+pub(super) fn browse_file(ctx: egui::Context, kind: &str, ends: &str, title: &str) {
+    #[cfg(windows)]
+    let (filter, title) = (format!("{}\0{ends}\0\0", tr(kind)), format!("{}\0", tr(title)));
     #[cfg(windows)]
     std::thread::spawn(move || {
         use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW};
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        let (filter, title) = if picture { (format!("{}\0*.png;*.jpg;*.jpeg;*.webp\0\0", tr("Pictures (PNG, JPEG, WebP)")), format!("{}\0", tr("Choose a picture"))) } else { (format!("{}\0*.ttf;*.otf\0\0", tr("Fonts (TTF, OTF)")), format!("{}\0", tr("Choose a font"))) };
         let (filter, title, mut file) = (wide(&filter), wide(&title), vec![0u16; 1024]);
         let mut ask = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -484,7 +490,7 @@ fn browse_file(ctx: egui::Context, picture: bool) {
         }
     });
     #[cfg(not(windows))]
-    drop((ctx, picture));
+    drop((ctx, kind, ends, title));
 }
 
 /// `Glass::track` that sets `at`.

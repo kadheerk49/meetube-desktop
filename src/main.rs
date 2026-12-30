@@ -5,16 +5,20 @@ mod covers;
 mod download;
 mod glass;
 mod instance;
+mod kawarp;
 mod lang;
 mod loader;
 mod lounge;
+mod lyrics;
 mod mpv;
 mod pane;
+mod playlists;
 mod report;
 mod session;
 #[cfg(any(windows, target_os = "linux"))]
 mod signin;
 mod sound;
+mod translate;
 mod update;
 #[cfg(windows)]
 mod voice;

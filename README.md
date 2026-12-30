@@ -87,14 +87,14 @@ The app offers each new version, betas too. They are also on the releases page a
 | Ask about this video | Gemini answers questions about the video with your own free API key, and the times in its answers jump to that moment |
 | Player | GPU decoding through libmpv: H.264, VP9 and AV1 up to 4K; chapters and previews on the seek bar, queue, speed, captions, loop, sleep timer, full screen, cinema mode; goes on where you left off |
 | Mini player | Keeps playing in a corner while you browse, or in a small window on top of the others |
-| Shorts, playlists, channels | Shorts in a standing player, or none at all (Settings, Playback, Hide Shorts); playlists with Play all and Shuffle; every channel tab, and channels pinned to the sidebar |
-| MeeTune | YouTube Music in the same window: its Home, search, library, radio, queue and lyrics in time, with player, cover and lyrics styles to pick from; a song goes on in a small pill when you switch back |
+| Shorts, playlists, channels | Shorts in a standing player, or none at all (Settings, Playback, Hide Shorts); playlists with Play all and Shuffle, and any video, Short or song saved to yours; every channel tab, and channels pinned to the sidebar |
+| MeeTune | YouTube Music in the same window: its Home, search, whole library, radio, a queue you can drag, comments and downloads. Lyrics in time, word by word where they exist, with a translation or Latin letters under them. MeeTube's own glass look, or one of 30 themes, or a theme file of yours. Crossfade, skipped silence, skipping what isn't music, a full screen and a mini player, ListenBrainz; a song goes on in a small pill when you switch back |
 | Phone | Link MeeTube or YouTube on your phone with a code, send videos here and control them from there |
 | Sound | Equalizer, headphone correction, volume boost, stable volume, spatial sound, balance, pitch, audio tracks, audio only, output device |
 | Glow | The window takes the colours of the video under the pointer, and of the one playing |
 | Downloads | Keep a video as an MP4 in the quality you pick, up to 8K, or only its sound as M4A or MP3 (64 to 320 kbps); it plays from the Downloads page without internet |
 | Look | Light, dark, pure black or the system's theme; any accent, loading spinner, window icon, font, corners and card size; menus in liquid glass, frosted, tinted, see-through, solid or AMOLED, as transparent and soft as you like |
-| Account (Windows) | Your Home, subscriptions, likes, history and Watch later, once signed in; without, they stay on this computer |
+| Account (Windows) | Your Home, subscriptions with a row of the channels that posted last, playlists, likes, history and Watch later, once signed in; without, they stay on this computer |
 | Languages | English and 17 more; follows your computer, or pick one in Settings |
 | SponsorBlock | Skips sponsors, self promotion and subscribe reminders, marked on the seek bar |
 
@@ -123,6 +123,8 @@ The app offers each new version, betas too. They are also on the releases page a
 | / | Search |
 | ? | This list |
 | Alt+Left, mouse back button | Back |
+| Ctrl+K, F, P, F5 in MeeTune | List of commands, full screen, mini player, reload |
+| Media keys (on Windows) | Play, pause, next, previous |
 
 </details>
 
@@ -149,9 +151,11 @@ Uninstalling leaves that folder; delete it to remove everything.
 - **YouTube (Google)**: searches, and the videos and channels you open. Holding the pointer on a video loads it ahead, and For you asks about the last four videos in your history. A linked phone reaches the app through YouTube's own service for TVs.
 - **Microsoft**: what you say in voice search. Windows does the recognition, and with its online speech recognition the sound goes to Microsoft. It listens only from the microphone button until you stop speaking or cancel. MeeTube never records or keeps the sound.
 - **Gemini** (Google): only once you paste your own API key, and only for a video you open Ask on: the key, your questions, and the video's title, description and transcript, or its link. Off with Settings, Playback, Ask button.
-- **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Playback, Skip sponsors.
+- **SponsorBlock** (sponsor.ajay.app): the id of each video you play. Off with Settings, Playback, Skip sponsors. Songs in MeeTune only while Skip what isn't music is on.
 - **Return YouTube Dislike** (returnyoutubedislikeapi.com): the id of each video you play.
-- **LRCLIB** (lrclib.net): the title and artist of a song when you open its lyrics.
+- **Lyrics**: the title, artist and length of a song when you open its lyrics, to Lastwave (clashgram.org). If it has none in time, also to LRCLIB (lrclib.net) and LyricsPlus (lyricsplus.binimum.org).
+- **Google Translate** (translate.googleapis.com, clients5.google.com): the lyrics of a song, only while Translation or Latin letters is on.
+- **ListenBrainz** (api.listenbrainz.org): the title, artist and link of the songs you play, only once you paste your own token in MeeTune's settings.
 - **GitHub**: the app asks for its newest version when it starts (api.github.com). The list of headphones and the profile you pick, if you use Headphone correction (raw.githubusercontent.com).
 
 </details>

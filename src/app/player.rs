@@ -346,24 +346,7 @@ impl App {
                     });
                 });
             }
-            let left = match self.sleep {
-                Some(extras::Sleep::At(t)) => trf!("{} min", t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60)),
-                Some(extras::Sleep::EndOfVideo) => tr("End of video").to_owned(),
-                None => tr("Off").to_owned(),
-            };
-            g.menu_flyout(ui, icon::MOON, &trf!("Sleep timer    {}", left), |ui| {
-                if glass::menu_option(ui, self.sleep.is_none(), tr("Off")).clicked() {
-                    acts.push(Act::Sleep(None));
-                }
-                for m in [10, 15, 20, 30, 45, 60] {
-                    if ui.button(trf!("{} minutes", m)).clicked() {
-                        acts.push(Act::Sleep(Some(extras::Sleep::At(Instant::now() + Duration::from_secs(m * 60)))));
-                    }
-                }
-                if glass::menu_option(ui, self.sleep == Some(extras::Sleep::EndOfVideo), tr("End of video")).clicked() {
-                    acts.push(Act::Sleep(Some(extras::Sleep::EndOfVideo)));
-                }
-            });
+            acts.extend(extras::sleep_menu(ui, &g, self.sleep, "End of video").map(Act::Sleep));
             let looped = matches!(&self.player, Some(Ok(p)) if p.looped());
             if g.menu_switch(ui, icon::REPEAT, tr("Loop"), looped).clicked() {
                 acts.push(Act::Loop(!looped));
@@ -683,6 +666,8 @@ fn inside(rect: Rect) -> Rect {
 /// What went wrong with a video, in the language spoken now.
 pub(super) fn in_words(e: &str) -> String {
     match e.strip_prefix(yt::REFUSED) {
+        // "Sign in to confirm" helps nobody who is signed in: it is the address.
+        Some(_) if yt::took_for_bot(e) => tr("YouTube takes this connection for a bot. Another VPN server or network may help.").to_owned(),
         Some(why) => trf!("YouTube says: {}", tr(why)),
         None => tr(e).to_owned(),
     }

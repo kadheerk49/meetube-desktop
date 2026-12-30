@@ -7,10 +7,11 @@ pub(super) const CAN_SIGN_IN: bool = cfg!(any(windows, target_os = "linux"));
 
 /// The account's own lists, as the rail has them: the icon, the same filled, the page's name, and what
 /// YouTube calls it.
-pub(super) const FEEDS: [(Icon, Icon, &str, &str); 4] = [
+pub(super) const FEEDS: [(Icon, Icon, &str, &str); 5] = [
     (icon::SUBS, icon::SUBS_FILL, "Subscriptions", "FEsubscriptions"),
     (icon::BOOKMARK, icon::BOOKMARK_FILL, "Watch later", WATCH_LATER),
     (icon::LIKE, icon::LIKE_FILL, "Liked videos", "VLLL"),
+    (icon::PLAYLIST, icon::PLAYLIST, "Playlists", yt_browse::PLAYLISTS),
     (icon::HISTORY, icon::HISTORY, "History", "FEhistory"),
 ];
 const WATCH_LATER: &str = "VLWL";

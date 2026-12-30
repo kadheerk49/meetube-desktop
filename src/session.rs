@@ -65,6 +65,12 @@ impl Session {
         self.0.lock().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" ")
     }
 
+    /// Each of its cookies, for YouTube's own player.
+    #[cfg(windows)]
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        self.0.lock().unwrap().iter().map(|c| (c.0.clone(), c.1.clone())).collect()
+    }
+
     /// The `Cookie` and `Authorization` headers for a request made now.
     pub fn headers(&self) -> Option<(String, String)> {
         self.headers_for(ORIGIN)

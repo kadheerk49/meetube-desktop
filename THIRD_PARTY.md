@@ -13,6 +13,8 @@ own licences:
 | The other icons | From the MeeTube phone app or drawn for this one. Where `home`, `home_fill` and `history` came from before that is not on record. | `assets/icons`, inside the exe |
 | [MIT KEMAR HRTF measurements](https://sound.media.mit.edu/resources/KEMAR.html) (compact set) | © 1994 MIT Media Laboratory, Bill Gardner and Keith Martin; free to use with credit | `assets/kemar.txt`, derived from it for Spatial sound, inside the exe |
 | [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone profiles | MIT | Not included: fetched when you pick your headphones |
+| [Aeri](https://github.com/grapedjuice/aeri) | GPL 3 | MeeTune's 30 themes in `assets/themes` and what reads and draws them (`src/app/meetune_theme.rs`), inside the exe. Most are adapted from the [Better Lyrics](https://github.com/better-lyrics) theme store; each file names its source and who made it: a-dogann, adaliea, adidotzip, Al Farrizi, ankit008-mishra, boidushya, chengggit, decipher3114, drago-oo, MatiuxXcd, mukeenanyafiq, noah, notacoderlols, olafix52, semicolonhope, snw-mint, thejosuep, tposejank, WolftheE, Xtremerspro. |
+| [Kawarp](https://github.com/better-lyrics/kawarp) | MIT, © 2026 Better Lyrics | The moving cover behind some of the themes, ported in `src/kawarp.rs`, inside the exe |
 | Rust crates (egui, reqwest, tokio, wry and what they use) | Mostly MIT, Apache 2.0 or both; a few BSD, ISC, Zlib, Boost, Unicode and CDLA Permissive | Inside the exe. `licenses/rust-crates.txt` in the Windows downloads names every crate, its licence and its source, with the licence text where the crate comes with one. |
 
 Segoe UI, Nirmala UI and the other Windows fonts are read from the computer, not shipped.
@@ -42,4 +44,4 @@ and IINA's repository for how they are built.
 SponsorBlock's data is [CC BY-NC-SA 4.0](https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License),
 from [sponsor.ajay.app](https://sponsor.ajay.app). Dislike counts come from
 [Return YouTube Dislike](https://returnyoutubedislike.com). MeeTune's lyrics come from
-[LRCLIB](https://lrclib.net).
+[Lastwave](https://clashgram.org), [LRCLIB](https://lrclib.net), LyricsPlus and YouTube Music.

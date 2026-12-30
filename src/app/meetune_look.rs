@@ -5,7 +5,9 @@ use egui::{Mesh, Pos2, Shape, Stroke, TextureId, Vec2};
 
 use super::browse::{section, setting, settings_row};
 use super::customize::{pick, slider, tiles};
+use super::meetune_theme::{self, Theme};
 use super::*;
+use crate::lyrics::Word;
 
 /// The player's styles.
 pub(super) const GLACIER: usize = 1;
@@ -20,11 +22,15 @@ pub(super) const LINE: usize = 0;
 const CAPSULE: usize = 1;
 const WAVE: usize = 2;
 /// How the line being sung lights up.
-const MOTIONS: [&str; 5] = ["Classic", "Fade", "Grow", "Glow", "Focus"];
+const MOTIONS: [&str; 6] = ["Classic", "Fade", "Grow", "Glow", "Focus", "Karaoke"];
 const FADE: usize = 1;
 const GROW: usize = 2;
 const GLOW: usize = 3;
 const FOCUS: usize = 4;
+/// Word by word, where the lyrics have the times for it.
+const KARAOKE: usize = 5;
+/// The letters over which the light on a word ends.
+const SOFT: f32 = 1.6;
 const FONTS: [&str; 5] = ["App font", "Serif", "Condensed", "Monospace", "Handwritten"];
 const SIZES: std::ops::RangeInclusive<u8> = 16..=44;
 /// A turn of the record, in seconds: slow enough to look at the cover.
@@ -36,6 +42,8 @@ const FRAME: Duration = Duration::from_millis(16);
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Skin {
+    /// The theme over it, by its id; empty: MeeTune's own look.
+    theme: String,
     /// Places in the lists above.
     style: usize,
     cover: usize,
@@ -50,8 +58,33 @@ pub(super) struct Skin {
 
 impl Default for Skin {
     fn default() -> Self {
-        Self { style: 0, cover: 0, seek: LINE, motion: FADE, font: 0, size: 21, centred: false, colours: true }
+        Self { theme: String::new(), style: 0, cover: 0, seek: LINE, motion: FADE, font: 0, size: 21, centred: false, colours: true }
     }
+}
+
+/// Where a line is in the song that is sung.
+pub(super) struct Sung<'a> {
+    /// The line sung now, and this one.
+    pub(super) now: Option<usize>,
+    pub(super) at: usize,
+    pub(super) time: f64,
+    pub(super) words: &'a [Word],
+    /// Someone is reading: every line is as clear.
+    pub(super) clear: bool,
+}
+
+/// How much of a letter is lit from its left to its right edge, and how far the light is past it in letters.
+fn heard(words: &[Word], letter: usize, time: f64, sweep: bool) -> (f32, f32, f32) {
+    let k = words.partition_point(|w| w.upto <= letter);
+    let Some(w) = words.get(k) else { return if words.last().is_some_and(|w| time >= w.end) { (1.0, 1.0, 99.0) } else { (0.0, 0.0, -99.0) } };
+    let first = k.checked_sub(1).map_or(0, |k| words[k].upto);
+    if !sweep {
+        let on = ((time - w.start) / 0.12).clamp(0.0, 1.0) as f32;
+        return (on, on, 0.0);
+    }
+    let done = ((time - w.start) / (w.end - w.start).max(0.05)).clamp(0.0, 1.0) as f32;
+    let head = done * ((w.upto - first) as f32 + SOFT) - (letter - first) as f32;
+    ((head / SOFT).clamp(0.0, 1.0), ((head - 1.0) / SOFT).clamp(0.0, 1.0), head)
 }
 
 /// The accent, `t` of it in the bar's own colour.
@@ -64,6 +97,17 @@ fn turned(v: Vec2, angle: f32) -> Vec2 {
 }
 
 impl Skin {
+    /// What `t` asks for, in a window `w` wide.
+    pub(super) fn of(t: &Theme, w: f32) -> Self {
+        let cover = t.record().map_or(0, |rim| if rim { 3 } else { 2 });
+        let size = t.words_size(w).round().clamp(*SIZES.start() as f32, *SIZES.end() as f32) as u8;
+        Self { theme: t.id.clone(), cover, motion: KARAOKE, size, centred: t.centred(), ..Default::default() }
+    }
+
+    pub(super) fn theme(&self) -> Option<Arc<Theme>> {
+        meetune_theme::find(&self.theme)
+    }
+
     pub(super) fn style(&self) -> usize {
         self.style.min(STYLES.len() - 1)
     }
@@ -80,6 +124,9 @@ impl Skin {
     /// The bar's ground.
     pub(super) fn ground(&self, ui: &Ui, g: &Glass, bar: Rect, r: f32) {
         let p = ui.painter();
+        if let Some(t) = self.theme() {
+            return t.bar(p, g, bar, r);
+        }
         match self.style() {
             GLACIER => {
                 p.rect_filled(bar, r, tone(g, 0.16));
@@ -94,6 +141,9 @@ impl Skin {
 
     /// What is behind play, and the ink on it.
     pub(super) fn play(&self, ui: &Ui, g: &Glass, r: Rect) -> Color32 {
+        if let Some(t) = self.theme() {
+            return t.play(ui.painter(), g, r);
+        }
         let round = r.height() / 2.0;
         match self.style() {
             GLACIER => ui.painter().rect_filled(r, round, g.accent),
@@ -120,7 +170,16 @@ impl Skin {
         self.cover >= 2
     }
 
-    pub(super) fn radius(&self) -> f32 {
+    /// Play is only its mark.
+    pub(super) fn bare(&self) -> bool {
+        self.theme().map_or(self.style() == MINIMAL, |t| t.bare_play())
+    }
+
+    /// The corners of a cover of `size`.
+    pub(super) fn radius(&self, size: f32) -> f32 {
+        if let Some(t) = self.theme() {
+            return t.cover_radius(size);
+        }
         if self.glacier() { glass::radius().max(28.0) } else { glass::radius() }
     }
 
@@ -153,7 +212,7 @@ impl Skin {
     }
 
     pub(super) fn words(&self, words: &str, room: f32) -> LayoutJob {
-        let room = if self.motion == GROW { room / 1.07 } else { room };
+        let room = if matches!(self.motion, GROW | KARAOKE) { room / 1.07 } else { room };
         let mut job = LayoutJob::simple(words.to_owned(), self.face(self.size.clamp(*SIZES.start(), *SIZES.end()) as f32), Color32::PLACEHOLDER, room);
         job.halign = if self.centred { Align::Center } else { Align::Min };
         job
@@ -176,12 +235,37 @@ impl Skin {
         }
     }
 
-    /// Line `far` from the one sung now (None: no line is, or someone is reading), its words from `at`.
-    pub(super) fn sing(&self, ui: &Ui, g: &Glass, id: egui::Id, at: Pos2, galley: Arc<egui::Galley>, sung: bool, far: Option<usize>) {
+    /// What stands for a line without words that is sung from `from` to `to`, and its own times.
+    pub(super) fn rest(&self, from: f64, to: f64) -> (&'static str, Vec<Word>) {
+        let mark = self.theme().map(|t| t.lyrics.instrumental.clone()).unwrap_or_default();
+        let part = |of: f64, upto| Word { start: from + (to - from) * (of - 1.0) / 3.0, end: from + (to - from) * of / 3.0, upto };
+        match mark.as_str() {
+            "hidden" => ("", Vec::new()),
+            "dots" | "ring" => ("•  •  •", vec![part(1.0, 3), part(2.0, 6), part(3.0, 7)]),
+            _ => ("♪", vec![Word { start: from, end: to, upto: 1 }]),
+        }
+    }
+
+    /// How far down the page the line sung now is.
+    pub(super) fn anchor(&self) -> f32 {
+        self.theme().map_or(0.5, |t| t.lyrics.anchor.clamp(0.2, 0.6))
+    }
+
+    /// Words light up one by one.
+    pub(super) fn by_word(&self) -> bool {
+        self.motion == KARAOKE
+    }
+
+    /// A line, its words from `at`.
+    pub(super) fn sing(&self, ui: &Ui, g: &Glass, id: egui::Id, at: Pos2, galley: Arc<egui::Galley>, line: &Sung) {
+        if self.by_word() {
+            return self.karaoke(ui, g, id, at, &galley, line);
+        }
+        let sung = line.now == Some(line.at);
         let lit = ui.ctx().animate_bool_with_time(id.with("lit"), sung, self.lights());
         let mut ink = glass::mix(g.weak, g.text, lit).gamma_multiply(egui::lerp(0.75..=1.0, lit));
         if self.motion == FOCUS {
-            let to = far.map_or(1.0, |far| (1.0 - 0.3 * far as f32).max(0.25));
+            let to = line.now.filter(|_| !line.clear).map_or(1.0, |now| (1.0 - 0.3 * now.abs_diff(line.at) as f32).max(0.25));
             ink = ink.gamma_multiply(ui.ctx().animate_value_with_time(id.with("far"), to, self.lights()));
         }
         if self.motion == GLOW && lit > 0.0 {
@@ -199,6 +283,91 @@ impl Skin {
             text.transform(T::from_translation(mid.to_vec2()) * T::from_scaling(1.0 + 0.07 * lit) * T::from_translation(-mid.to_vec2()));
         }
         ui.painter().add(text);
+    }
+
+    /// The line letter by letter, as the theme lights, moves and blurs them.
+    fn karaoke(&self, ui: &Ui, g: &Glass, id: egui::Id, at: Pos2, galley: &egui::Galley, line: &Sung) {
+        use egui::emath::TSTransform as T;
+        let theme = self.theme();
+        let own = meetune_theme::Words::default();
+        let how = theme.as_ref().map_or(&own, |t| &t.lyrics);
+        let still = glass::tune().still;
+        let over = if still { 0.0 } else { 0.35 };
+        let sung = line.now == Some(line.at);
+        let past = line.now.is_some_and(|n| n > line.at);
+        let lit = ui.ctx().animate_bool_with_time(id.with("lit"), sung, over);
+        let [clear, blur] = match line.now.filter(|_| !line.clear && !sung) {
+            None => [1.0, 0.0],
+            Some(_) if theme.is_none() => [if past { 0.45 } else { 1.0 }, 0.0],
+            Some(now) => {
+                let far = if past { &how.past } else { &how.upcoming };
+                let [a, b] = far.get(now.abs_diff(line.at) - 1).or(far.last()).copied().unwrap_or([1.0, 0.0]);
+                // What comes next can always be read.
+                [a.clamp(if past { 0.0 } else { 0.6 }, 1.0), if past { b } else { b.min(2.5) }]
+            }
+        };
+        let clear = ui.ctx().animate_value_with_time(id.with("far"), clear, over);
+        let blur = ui.ctx().animate_value_with_time(id.with("blur"), blur.clamp(0.0, 6.0) * 0.4, over);
+        if clear < 0.01 {
+            return;
+        }
+        let bright = theme.as_ref().map_or(g.text, |t| t.sung(g));
+        let dim = g.text.gamma_multiply(how.dim_alpha.clamp(if g.dark { 0.34 } else { 0.5 }, 1.0));
+        let size = self.size as f32;
+        let words = if how.fill == "line" { &[] } else { line.words };
+        let mut galley = galley.clone();
+        let mut letter = 0;
+        for placed in &mut galley.rows {
+            let egui::epaint::text::Row { glyphs, visuals, .. } = Arc::make_mut(&mut placed.row);
+            for glyph in glyphs.iter() {
+                let i = letter;
+                letter += 1;
+                if glyph.uv_rect.is_nothing() || glyph.is_color {
+                    continue;
+                }
+                let first = glyph.first_vertex as usize;
+                let Some(corners) = visuals.mesh.vertices.get_mut(first..first + 4) else { continue };
+                let (l, r, head) = match () {
+                    _ if past => (1.0, 1.0, 99.0),
+                    _ if sung && !words.is_empty() => heard(words, i, line.time, how.fill != "word" && !still),
+                    _ => (lit, lit, 99.0),
+                };
+                let mut up = 0.0;
+                if let Some(w) = words.get(words.partition_point(|w| w.upto <= i)).filter(|_| sung && !still) {
+                    let since = (line.time - w.start) as f32;
+                    up = how.word_rise_px.clamp(-8.0, 8.0) * l;
+                    if let Some(b) = how.word_bounce {
+                        up += b.lift.clamp(0.0, 0.3) * size * ((since / b.secs.max(0.1)).clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+                    }
+                    // A long one swells letter by letter.
+                    if how.letter_wave.on && w.end - w.start > 1.0 {
+                        up += how.letter_wave.crest.clamp(0.0, 0.2) * size * (-((head - 1.0) / 1.5).powi(2)).exp();
+                    }
+                }
+                for (v, t) in corners.iter_mut().zip([l, r, l, r]) {
+                    v.color = dim.lerp_to_gamma(bright, t);
+                    v.pos.y -= up * lit;
+                }
+            }
+        }
+        let galley = Arc::new(galley);
+        let mid = (at + vec2(0.0, galley.size().y / 2.0)).to_vec2();
+        let scale = egui::lerp(how.rest_scale.clamp(0.6, 1.0)..=how.active_scale.clamp(0.8, 1.07), lit);
+        let draw = |off: Vec2, a: f32| {
+            let mut text = egui::epaint::TextShape::new(at + off, galley.clone(), dim).with_opacity_factor(a * clear);
+            text.transform(T::from_translation(mid) * T::from_scaling(scale) * T::from_translation(-mid));
+            ui.painter().add(text);
+        };
+        // egui has no blur for text: some of it all around is one.
+        let ring = |r: f32, a: f32| (0..8).for_each(|i| draw(r * Vec2::angled(i as f32 / 8.0 * std::f32::consts::TAU), a));
+        let glow = how.glow_alpha.clamp(0.0, 1.0) * lit;
+        if glow > 0.01 {
+            ring((how.glow_rem * size * 0.12).clamp(1.0, 7.0), 0.07 * glow);
+        }
+        if blur > 0.05 {
+            ring(blur, 0.12 * blur.min(1.0));
+        }
+        draw(Vec2::ZERO, 1.0 - 0.75 * blur.min(1.0));
     }
 }
 
@@ -282,8 +451,27 @@ pub(super) fn track(ui: &Ui, g: &Glass, kind: usize, r: Rect, at: f32, ink: Colo
             p.circle_filled(pos2(x, mid), 5.5, ink);
         }
         _ => {
-            p.rect_filled(bar(4.0), 2.0, g.hov);
-            p.rect_filled(bar(4.0).with_max_x(x), 2.0, ink);
+            let theme = glass::theme();
+            let high = theme.map_or(4.0, |t| t.line);
+            let bar = bar(high);
+            p.rect_filled(bar, high / 2.0, g.hov);
+            // A theme's seek bar can have its colours along it.
+            let Some(along) = theme.filter(|t| t.seek == ink).and_then(|t| t.gradient) else {
+                p.rect_filled(bar.with_max_x(x), high / 2.0, ink);
+                return;
+            };
+            let mut m = Mesh::default();
+            for (i, c) in along.into_iter().enumerate() {
+                let x = egui::lerp(bar.x_range(), i as f32 / 2.0);
+                m.colored_vertex(pos2(x, bar.top()), c);
+                m.colored_vertex(pos2(x, bar.bottom()), c);
+                if i > 0 {
+                    let k = 2 * i as u32;
+                    m.add_triangle(k - 2, k - 1, k);
+                    m.add_triangle(k - 1, k, k + 1);
+                }
+            }
+            p.with_clip_rect(bar.with_max_x(x).intersect(p.clip_rect())).add(m);
         }
     }
 }
@@ -313,7 +501,7 @@ fn small_lyrics(ui: &Ui, g: &Glass, motion: usize, r: Rect) {
         let eased = |over: f32| if i == sung { (t / over).min(1.0) } else if i == (sung + 2) % 3 { 1.0 - (t / over).min(1.0) } else { 0.0 };
         let lit = match motion {
             FADE => eased(0.42),
-            GROW | GLOW | FOCUS => eased(0.3),
+            GROW | GLOW | FOCUS | KARAOKE => eased(0.3),
             _ => f32::from(i == sung),
         };
         let big = if motion == GROW { 1.0 + 0.16 * lit } else { 1.0 };
@@ -323,7 +511,14 @@ fn small_lyrics(ui: &Ui, g: &Glass, motion: usize, r: Rect) {
             ui.painter().add(egui::Shadow { offset: [0, 0], blur: 12, spread: 2, color: g.accent.gamma_multiply(0.8 * lit) }.as_shape(line, 4.0));
         }
         let dim = if motion == FOCUS { egui::lerp(if i.abs_diff(sung) > 1 { 0.18..=1.0 } else { 0.4..=1.0 }, lit) } else { 1.0 };
-        ui.painter().rect_filled(line, 4.0, glass::mix(g.base, g.text, egui::lerp(0.35..=1.0, lit)).gamma_multiply(dim));
+        let ink = |lit: f32| glass::mix(g.base, g.text, egui::lerp(0.35..=1.0, lit)).gamma_multiply(dim);
+        if motion == KARAOKE {
+            ui.painter().rect_filled(line, 4.0, ink(0.0));
+            let done = if i == sung { t / EACH as f32 } else { 0.0 };
+            ui.painter().with_clip_rect(line.with_max_x(line.left() + line.width() * done).intersect(ui.clip_rect())).rect_filled(line, 4.0, ink(1.0));
+        } else {
+            ui.painter().rect_filled(line, 4.0, ink(lit));
+        }
     }
     if !still && ui.is_rect_visible(r) {
         ui.ctx().request_repaint_after(FRAME);
@@ -333,11 +528,16 @@ fn small_lyrics(ui: &Ui, g: &Glass, motion: usize, r: Rect) {
 impl App {
     /// MeeTune's own settings: a page in MeeTune, and one of MeeTube's Settings.
     pub(super) fn tune_settings(&mut self, ui: &mut Ui, g: &Glass) {
+        self.tune_themes(ui, g);
         let pic = self.tune.song().map(|s| s.pic.clone()).filter(|p| !p.is_empty());
         let skin = &mut self.tune.kept.skin;
+        let themed = skin.theme().is_some();
         section(ui, g, "Player", |ui| {
-            setting(ui, g, "Style", "", 0.0, |_| {});
-            if let Some(i) = ui.push_id("style", |ui| tiles(ui, g, &STYLES, skin.style(), 160.0, 106.0, |ui, i, r| small_bar(ui, g, &Skin { style: i, seek: SEEKS[i], ..Default::default() }, r))).inner {
+            // A theme has its own bar.
+            if !themed {
+                setting(ui, g, "Style", "", 0.0, |_| {});
+            }
+            if !themed && let Some(i) = ui.push_id("style", |ui| tiles(ui, g, &STYLES, skin.style(), 160.0, 106.0, |ui, i, r| small_bar(ui, g, &Skin { style: i, seek: SEEKS[i], ..Default::default() }, r))).inner {
                 (skin.style, skin.seek) = (i, SEEKS[i]);
             }
             ui.add_space(10.0);
@@ -374,7 +574,7 @@ impl App {
         });
         section(ui, g, "Lyrics", |ui| {
             setting(ui, g, "Animation", "", 0.0, |_| {});
-            if let Some(i) = ui.push_id("motion", |ui| tiles(ui, g, &MOTIONS, skin.motion.min(FOCUS), 120.0, 104.0, |ui, i, r| small_lyrics(ui, g, i, r))).inner {
+            if let Some(i) = ui.push_id("motion", |ui| tiles(ui, g, &MOTIONS, skin.motion.min(KARAOKE), 120.0, 104.0, |ui, i, r| small_lyrics(ui, g, i, r))).inner {
                 skin.motion = i;
             }
             ui.add_space(10.0);
@@ -396,6 +596,7 @@ impl App {
             setting(ui, g, "Autoplay", "When the queue ends, songs like the last one go on", 60.0, |ui| {
                 g.switch(ui, &mut self.tune.kept.autoplay, "Autoplay");
             });
+            self.more_settings(ui, g);
         });
         if self.tune.on && settings_row(ui, g, icon::SETTINGS, "All settings", "Quality, sound, phone and the rest of MeeTube", false) {
             self.tune_leave_for(Page::Settings(""));

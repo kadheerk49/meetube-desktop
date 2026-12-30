@@ -488,11 +488,11 @@ impl App {
         ui.ctx().request_repaint();
     }
 
-    /// Like, Dislike, Comments and Share, from the bottom of `column` up.
+    /// Like, Dislike, Comments, Share, Save and Download, from the bottom of `column` up.
     fn short_actions(&mut self, ui: &mut Ui, v: &Video, column: Rect) {
         let g = Glass::of(ui);
         // Where they are packed close, without their labels.
-        let n = if self.settings.ask { 5.0 } else { 4.0 };
+        let n = 5.0 + account::CAN_SIGN_IN as u8 as f32 + self.settings.ask as u8 as f32;
         let each = (column.height() / n).min(ACTION);
         let mut top = column.bottom() - n * each;
         let mut action = |icon, tip: &str, label: &str, id: &str| {
@@ -515,9 +515,18 @@ impl App {
         };
         let comments = action(icon::COMMENT, if self.feed.comments && !self.feed.ask { "Hide comments" } else { "Comments" }, if count.is_empty() { "Comments" } else { count }, "comments");
         let share = action(icon::SHARE, "Copy link", "Share", "share");
+        let save = account::CAN_SIGN_IN && action(icon::BOOKMARK, "Save to playlist", "Save", "save").clicked();
+        let keep = action(icon::DOWNLOAD, "Download", "Download", "keep").clicked();
         let ask = self.settings.ask && action(icon::ASK, "Ask about this video", "Ask", "ask").clicked();
         if account::CAN_SIGN_IN && (like.clicked() || dislike.clicked()) {
             self.rate(&v.id, like.clicked());
+        }
+        if save {
+            self.save_to(vec![v.id.clone()], "");
+        }
+        if keep {
+            let full = self.watches.get(&v.id).and_then(|w| w.as_ref().ok()).map_or_else(|| v.clone(), |w| filled(v, w));
+            self.keep(&full, self.settings.max_height, 0);
         }
         if comments.clicked() {
             self.feed.comments = self.feed.ask || !self.feed.comments;
