@@ -8,11 +8,48 @@ Every MeeTube Desktop release, newest first.
 
 | Version | Released | Highlights |
 | :-- | :-- | :-- |
+| [**0.2.5** Beta](#025-beta) | 2026-12-31 | 30 MeeTune themes, ask Gemini about a video, new menu looks |
 | [**0.2.1** Beta](#021-beta) | 2026-12-29 | Sign in on Linux, smoother scrolling |
 | [**0.2.0** Beta](#020-beta) | 2026-12-27 | MeeTune: YouTube Music on your computer |
 | [**0.1.7** Beta](#017-beta) | 2026-12-23 | Video plays on PCs without Vulkan |
 | [**0.1.6** Beta](#016-beta) | 2026-12-23 | Downloads, 17 more languages |
 | [**0.1.5** Beta](#015-beta) | 2026-12-23 | Hello, desktop |
+
+## 0.2.5 Beta
+
+> **MeeTune, your way**<br>
+> 📅 2026-12-31
+
+### ✨ Highlights
+
+- **30 themes for MeeTune:** pick one in MeeTune's settings, or add a theme file of your own. The glass look stays the default.
+- **More from your music:** crossfade, skip silence, skip what isn't music, and repeat just a part of a song. You can also stop at the end of a song and hide explicit songs.
+- **Your whole library:** make, rename and delete playlists, save the queue as one, drag songs around in the queue, read comments and download songs.
+- **Richer lyrics:** word by word where they exist, with a translation or Latin letters under them. If they run early or late, you can shift them.
+- **Quicker to use:** press Ctrl + K for a list of what MeeTune can do, P for the mini player, F for full screen and F5 to reload.
+- **Ask about this video:** Gemini answers questions about the video you're watching, with your own free key from Google (#4).
+- **New menu looks:** liquid glass, frosted, tinted, see-through, solid or AMOLED, as transparent and soft as you like.
+- **Hide Shorts:** one switch in Settings keeps them off Home, Subscriptions, search, channels and Up next (#5).
+
+### 🔧 Changed
+
+- **Home refreshes:** click Home in the sidebar to load it again.
+- **The small music pill** in MeeTube now has a cross to close it.
+- **Playlists page:** all your playlists in one place, with a search. Subscriptions now shows the channels' pictures (#6).
+- **Shorts:** save them to a playlist, or download them (#10).
+- **Media keys on Linux:** play, pause and skip from your keyboard, your desktop's media controls or playerctl. Thanks to @kadheerk49 (#7).
+- **Media keys on Windows** now work for MeeTune too.
+- **Links in comments and descriptions:** plain web addresses can be clicked, and you can select and copy the text. Thanks to @kadheerk49 (#13).
+- **One window on Linux and Mac:** a YouTube link opens in the MeeTube that is already open, as on Windows (#14).
+- **ListenBrainz:** MeeTune can add the songs you play to your ListenBrainz account.
+
+### 🐛 Fixes
+
+- **No video on Mac:** videos play now (#3).
+- **Copy, paste and web links** work again on Windows, Linux and Mac (#12).
+- **"Not a bot" on a VPN:** on Windows, when you're signed in, a video YouTube blocks this way now plays in YouTube's own player inside MeeTube (#9).
+- **Freeze on Intel Arc:** full screen with Ambient mode on should no longer freeze. I have no Arc card to try it on, so tell me if yours still does (#11).
+- **Faint text in menus** is easier to read in many MeeTune themes.
 
 ## 0.2.1 Beta
 
