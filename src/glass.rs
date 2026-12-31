@@ -704,11 +704,22 @@ impl Glass {
 
     /// `weak`, where the background may be lighter than a panel's.
     fn on_glass(&self) -> Color32 {
-        mix(self.weak, self.text, 0.8)
+        // A theme's own is only sure to read on its ground.
+        let g = own(self.dark);
+        mix(g.weak, g.text, 0.8)
     }
 
     fn hov_on_glass(&self) -> Color32 {
         self.hov.gamma_multiply(0.7)
+    }
+
+    /// The contrast of a glass menu's texts over the worst the shader lets through, on the row
+    /// under the pointer.
+    #[cfg(test)]
+    pub fn least_on_glass(&self) -> f32 {
+        let light = if self.dark { crate::pane::DARK_MOST } else { crate::pane::LIGHT_LEAST };
+        let on = tests::over(self.hov_on_glass(), Color32::from_gray((light.powf(1.0 / 2.2) * 255.0).round() as u8));
+        contrast(self.text, on).min(contrast(self.on_glass(), on))
     }
 
     /// A menu's row: `text`, with what follows the four spaces in it faint at the row's end.
@@ -1078,7 +1089,7 @@ mod tests {
         egui::ColorImage::new([px.len(), 1], px.iter().map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect())
     }
 
-    fn over(top: Color32, base: Color32) -> Color32 {
+    pub fn over(top: Color32, base: Color32) -> Color32 {
         let k = 1.0 - top.a() as f32 / 255.0;
         let c = |t: u8, b: u8| (t as f32 + b as f32 * k).round().min(255.0) as u8;
         Color32::from_rgb(c(top.r(), base.r()), c(top.g(), base.g()), c(top.b(), base.b()))
@@ -1092,7 +1103,7 @@ mod tests {
             assert!(c >= 4.5, "{rgb:?}: {c:.2}");
         }
         // On glass over the brightest and the darkest picture there can be.
-        for g in [of(true), of(false)] {
+        for g in [own(true), own(false)] {
             for px in [Color32::WHITE, Color32::BLACK] {
                 let panel = glow(&g, px);
                 for (name, ink, on) in [("text", g.text, over(g.hov, panel)), ("weak", g.weak, over(g.surf, panel)), ("weak on panel", g.weak, panel)] {
@@ -1105,19 +1116,9 @@ mod tests {
 
     #[test]
     fn text_reads_on_glass_over_anything() {
-        for (g, light) in [
-            (of(true), crate::pane::DARK_MOST),
-            (of(false), crate::pane::LIGHT_LEAST),
-        ] {
-            // The worst the shader lets through, and the row under the pointer.
-            let glass = Color32::from_gray((light.powf(1.0 / 2.2) * 255.0).round() as u8);
-            for (name, ink, on) in [
-                ("text", g.text, over(g.hov_on_glass(), glass)),
-                ("weak", g.on_glass(), over(g.hov_on_glass(), glass)),
-            ] {
-                let c = contrast(ink, on);
-                assert!(c >= 4.5, "dark={} {name}: {c:.2}", g.dark);
-            }
+        for g in [own(true), own(false)] {
+            let c = g.least_on_glass();
+            assert!(c >= 4.5, "dark={}: {c:.2}", g.dark);
         }
     }
 

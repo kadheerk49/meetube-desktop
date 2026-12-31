@@ -699,6 +699,8 @@ mod tests {
                     for (ink, on, least) in [(g.text, g.base, 7.0), (g.weak, g.base, 4.5), (g.text, g.solid, 7.0), (g.weak, g.solid, 4.5), (INK, g.accent, 4.5), (l.seek, g.solid, 1.2), (t.sung(&g), g.base, 2.5)] {
                         assert!(glass::contrast(ink, on) >= least, "{} {dark}: {ink:?} on {on:?}", t.id);
                     }
+                    let c = g.least_on_glass();
+                    assert!(c >= 4.5, "{} {dark}: {c:.2} on a glass menu", t.id);
                 }
             }
             assert!((10.0..=80.0).contains(&t.words_size(1400.0)), "{}", t.id);

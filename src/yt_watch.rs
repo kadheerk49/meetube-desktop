@@ -46,13 +46,8 @@ impl Rich {
                 continue;
             }
             let i = self.links[..known].partition_point(|(r, _)| r.end <= at.start);
-            if let Some((range, go)) = self.links[..known].get_mut(i).filter(|(r, _)| r.start < at.end) {
-                // A literal video URL opens in the browser. Named videos,
-                // timestamps, mentions and hashtags keep their in-app actions.
-                if *range == at && !matches!(go, Go::Web(_)) {
-                    *go = Go::Web(url.into());
-                }
-            } else {
+            // What YouTube made a link keeps its target: a video opens here, not in the browser.
+            if self.links[..known].get(i).is_none_or(|(r, _)| r.start >= at.end) {
                 self.links.push((at, Go::Web(url.into())));
             }
         }
@@ -496,10 +491,10 @@ mod tests {
     }
 
     #[test]
-    fn literal_urls_open_in_the_browser_and_only_youtube_redirects_are_unwrapped() {
+    fn video_urls_open_here_and_only_youtube_redirects_are_unwrapped() {
         let url = "https://youtu.be/other";
         let v = json!({"content":url, "commandRuns":[run(0, url.len(), json!({"watchEndpoint":{"videoId":"other"}}))]});
-        assert_eq!(rich(&v, "me").links, [(0..url.len(), Go::Web(url.into()))]);
+        assert_eq!(rich(&v, "me").links, [(0..url.len(), Go::Video("other".into()))]);
         let url = "https://example.org/redirect?q=here";
         assert_eq!(go(&json!({"urlEndpoint":{"url":url}}), "here", "me"), Some(Go::Web(url.into())));
     }

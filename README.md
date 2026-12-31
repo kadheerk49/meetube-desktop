@@ -99,7 +99,7 @@ The app offers each new version, betas too. They are also on the releases page a
 | Languages | English and 17 more; follows your computer, or pick one in Settings |
 | SponsorBlock | Skips sponsors, self promotion and subscribe reminders, marked on the seek bar |
 
-`meetube <link>` opens that video, on Windows in the window already open if there is one.
+`meetube <link>` opens that video, in the window already open if there is one.
 
 </details>
 

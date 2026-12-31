@@ -43,7 +43,6 @@ fn main() {
     // Entered for the app's whole run, so the UI thread can spawn requests.
     let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
     let _enter = rt.enter();
-    #[cfg(windows)]
     let server = match &data {
         Some(d) => match instance::claim(d, &std::env::args().nth(1).unwrap_or_default()) {
             Some(server) => server,
@@ -65,7 +64,6 @@ fn main() {
         "MeeTube",
         options,
         Box::new(|cc| {
-            #[cfg(windows)]
             if let Some(s) = server {
                 tokio::spawn(s.serve(cc.egui_ctx.clone()));
             }
