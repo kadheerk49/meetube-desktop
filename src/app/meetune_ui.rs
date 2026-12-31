@@ -891,13 +891,13 @@ impl App {
         }
     }
 
-    /// In MeeTube, the song goes on in a small pill: dragged where it is wanted, off an edge to be done with it.
+    /// In MeeTube, the song goes on in a small pill: dragged where it is wanted; its cross, or off an edge, to be done with it.
     pub(super) fn tune_pill(&mut self, ctx: &egui::Context) {
         if !self.tune.started {
             return;
         }
         let Some(s) = self.tune.song().cloned() else { return };
-        let (win, size) = (ctx.content_rect(), vec2(112.0, 56.0));
+        let (win, size) = (ctx.content_rect(), vec2(146.0, 56.0));
         let rail = if self.settings.rail_open { RAIL_W } else { 44.0 };
         let home = pos2(win.left() + 2.0 * GAP + rail + PAD + size.x / 2.0, win.bottom() - PAD - size.y / 2.0);
         let spot = self.tune.kept.pill.map_or(home, |[x, y]| win.lerp_inside(vec2(x, y)));
@@ -907,7 +907,7 @@ impl App {
         let rest = win.shrink2(size / 2.0 + vec2(4.0, 4.0)).clamp(spot);
         let mid = rest + dragged.unwrap_or_default();
         let (at, dur) = self.tune.clock();
-        let (mut back, mut toggle, mut moved, mut let_go) = (false, false, None, false);
+        let (mut back, mut toggle, mut close, mut moved, mut let_go) = (false, false, false, None, false);
         egui::Area::new(egui::Id::unique("tune-pill")).order(egui::Order::Middle).fixed_pos(mid - size / 2.0).constrain(false).show(ctx, |ui| {
             let g = Glass::of(ui);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -925,7 +925,8 @@ impl App {
                 ui.painter().add(egui::Shape::line(arc, egui::Stroke::new(2.5, glass::seek())));
             }
             paint_icon(ui, if self.tune.playing { icon::PAUSE } else { icon::PLAY }, play.center(), 20.0, g.text);
-            cover(ui, &s.pic, Rect::from_center_size(rect.right_center() - vec2(28.0, 0.0), vec2(42.0, 42.0)), 21);
+            cover(ui, &s.pic, Rect::from_center_size(rect.left_center() + vec2(84.0, 0.0), vec2(42.0, 42.0)), 21);
+            close = button(ui, &g, icon::CLOSE, rect.right_center() - vec2(21.0, 0.0), 28.0, false, "Close");
             toggle = b.clicked();
             back = resp.clicked();
             if resp.dragged() {
@@ -946,11 +947,13 @@ impl App {
             if win.shrink(8.0).contains(mid) && ctx.pointer_interact_pos().is_none_or(|p| win.shrink(4.0).contains(p)) {
                 self.tune.kept.pill = Some([(mid.x - win.left()) / win.width(), (mid.y - win.top()) / win.height()]);
             } else {
-                self.tune_pause();
-                self.tune.started = false;
+                close = true;
             }
         }
-        if toggle {
+        if close {
+            self.tune_pause();
+            self.tune.started = false;
+        } else if toggle {
             self.tune_acts(vec![Act::Toggle]);
         } else if back {
             self.flip();

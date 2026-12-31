@@ -1399,6 +1399,34 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_home_loads_it_again() {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let _enter = rt.enter();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+        app.pages.truncate(1);
+        app.pump();
+        // From Home itself, from a page that has no list, and from another list.
+        for from in [Page::Home, Page::Downloads, Page::Search("q".into())] {
+            app.list.items = vec![Video::default()];
+            app.list.loading = false;
+            let was = app.list.key;
+            if from != Page::Home {
+                app.open(from);
+                app.pump();
+                // Back shows what was there.
+                app.back();
+                app.pump();
+                assert!(app.list.key == was && app.list.items.len() == 1);
+                app.pages.push(Page::Search("q".into()));
+                app.pump();
+            }
+            app.go(Page::Home);
+            app.pump();
+            assert!(app.list.key > was && app.list.loading && app.list.items.is_empty());
+        }
+    }
+
+    #[test]
     fn homes_shorts_are_in_their_row() {
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let _enter = rt.enter();

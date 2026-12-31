@@ -416,7 +416,8 @@ impl App {
     /// A view from the rail: the stack starts again from Home.
     pub(super) fn tune_go(&mut self, view: View) {
         self.tune.open = false;
-        if view == View::Home && self.tune.views.len() == 1 {
+        if view == View::Home {
+            // It loads again.
             self.tune.views.clear();
         }
         self.tune.views.truncate(1);
@@ -1228,6 +1229,24 @@ mod tests {
             app.swap();
             assert!(!app.tune.on && app.page() == Page::Shorts && app.tune.after.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn the_pills_cross_closes_it() {
+        let mut app = app();
+        let ctx = app.ctx.clone();
+        app.tune.kept.queue = vec![song("a")];
+        (app.tune.started, app.tune.kept.pill) = (true, Some([0.5, 0.5]));
+        let on = app.tune.on;
+        let at = pos2(400.0 + 73.0 - 21.0, 300.0);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for (i, events) in [vec![], vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]].into_iter().enumerate() {
+            assert!(app.tune.started);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), time: Some(i as f64 * 0.1), events, ..Default::default() };
+            ctx.run_ui(input, |ui| app.tune_pill(ui.ctx())).textures_delta.clear();
+        }
+        // Closed, and not taken for a click on the pill, which goes to MeeTune.
+        assert!(!app.tune.started && app.tune.on == on);
     }
 
     /// Every page, the bar, the large player and the pill, in both themes and the smallest window.

@@ -522,12 +522,15 @@ impl App {
         }
     }
 
-    /// A top-level page from the rail: the stack starts again from Home.
+    /// A top-level page from the rail: the stack starts again from Home, which loads again when it is the one.
     fn go(&mut self, page: Page) {
         self.pages.truncate(1);
         self.only = 0;
         if page != Page::Home {
             self.pages.push(page);
+        } else {
+            self.kept.retain(|k| k.0 != Page::Home);
+            self.list_page.take_if(|p| *p == Page::Home);
         }
     }
 
