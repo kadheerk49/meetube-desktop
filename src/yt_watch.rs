@@ -27,6 +27,42 @@ pub struct Rich {
     pub links: Vec<(Range<usize>, Go)>,
 }
 
+impl Rich {
+    /// YouTube doesn't always supply a command for a URL. Find these once, when
+    /// the text arrives. Keep its own targets for shortened labels and redirects.
+    pub fn with_web_links(mut self) -> Self {
+        if !self.text.contains("://") && !self.text.contains("www.") {
+            return self;
+        }
+        let mut finder = linkify::LinkFinder::new();
+        finder.kinds(&[linkify::LinkKind::Url]).url_must_have_scheme(false);
+        let known = self.links.len();
+        for link in finder.links(&self.text) {
+            let at = link.start()..link.end();
+            let s = link.as_str();
+            let url = if s.starts_with("www.") { reqwest::Url::parse(&format!("https://{s}")) } else { reqwest::Url::parse(s) };
+            let Ok(url) = url else { continue };
+            if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+                continue;
+            }
+            let i = self.links[..known].partition_point(|(r, _)| r.end <= at.start);
+            if let Some((range, go)) = self.links[..known].get_mut(i).filter(|(r, _)| r.start < at.end) {
+                // A literal video URL opens in the browser. Named videos,
+                // timestamps, mentions and hashtags keep their in-app actions.
+                if *range == at && !matches!(go, Go::Web(_)) {
+                    *go = Go::Web(url.into());
+                }
+            } else {
+                self.links.push((at, Go::Web(url.into())));
+            }
+        }
+        if known > 0 && self.links.len() > known {
+            self.links.sort_by_key(|(r, _)| r.start);
+        }
+        self
+    }
+}
+
 /// The watch page's own part of `yt::Watch`.
 #[derive(Default)]
 pub struct Extra {
@@ -175,7 +211,7 @@ pub fn extra(r: &Value, description: &Value, video: &str) -> Extra {
 
 /// A text with its `commandRuns`, whose places count UTF-16 units.
 fn rich(v: &Value, video: &str) -> Rich {
-    let s = str_at(&v["content"]);
+    let s = text(v);
     let byte = |unit: u64| {
         let mut n = 0;
         s.char_indices().find(|(_, c)| {
@@ -190,7 +226,7 @@ fn rich(v: &Value, video: &str) -> Rich {
         .flatten()
         .filter_map(|r| {
             let start = r["startIndex"].as_u64().unwrap_or(0);
-            let at = byte(start)..byte(start + r["length"].as_u64()?);
+            let at = byte(start)..byte(start.saturating_add(r["length"].as_u64()?));
             Some((at.clone(), go(&r["onTap"]["innertubeCommand"], &s[at], video)?))
         })
         .collect();
@@ -202,7 +238,7 @@ fn rich(v: &Value, video: &str) -> Rich {
     let unseen = |c: &char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
     let to = |i: usize| s[..i].chars().filter(|c| !unseen(c)).map(char::len_utf8).sum::<usize>();
     let links = links.into_iter().map(|(r, go)| (to(r.start)..to(r.end), go)).collect();
-    Rich { text: s.chars().filter(|c| !unseen(c)).collect(), links }
+    Rich { text: s.chars().filter(|c| !unseen(c)).collect(), links }.with_web_links()
 }
 
 fn go(cmd: &Value, label: &str, video: &str) -> Option<Go> {
@@ -223,7 +259,8 @@ fn go(cmd: &Value, label: &str, video: &str) -> Option<Go> {
     let url = reqwest::Url::parse("https://www.youtube.com").and_then(|base| base.join(url)).ok()?;
     let query = |k: &str| url.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned());
     // youtube.com/redirect only counts the click.
-    let to = if url.path() == "/redirect" { query("q")? } else { url.to_string() };
+    let youtube = url.domain().is_some_and(|d| d == "youtube.com" || d.ends_with(".youtube.com"));
+    let to = if youtube && url.path() == "/redirect" { query("q")? } else { url.to_string() };
     // Whoever wrote the text wrote this address: nothing but the web is opened.
     (to.starts_with("https://") || to.starts_with("http://")).then_some(Go::Web(to))
 }
@@ -440,6 +477,31 @@ mod tests {
             ("#tag", Go::Search("#tag".into())),
             ("next", Go::Video("other".into())),
         ]);
+    }
+
+    #[test]
+    fn plain_urls_and_youtube_commands_can_share_a_line() {
+        let v = json!({"content": "😀 (https://example.org/a_(b)). 1:02 www.example.com/x\nhttp://example.net/a?b=c&d=e", "commandRuns": [
+            run("😀 (https://example.org/a_(b)). ".encode_utf16().count(), 4, json!({"watchEndpoint":{"videoId":"me","startTimeSeconds":62}})),
+        ]});
+        let r = rich(&v, "me");
+        let got: Vec<_> = r.links.iter().map(|(at, go)| (&r.text[at.clone()], go.clone())).collect();
+        assert_eq!(got, [
+            ("https://example.org/a_(b)", Go::Web("https://example.org/a_(b)".into())),
+            ("1:02", Go::Seek(62.0)),
+            ("www.example.com/x", Go::Web("https://www.example.com/x".into())),
+            ("http://example.net/a?b=c&d=e", Go::Web("http://example.net/a?b=c&d=e".into())),
+        ]);
+        assert!(rich(&json!({"content":"file:///tmp/local ftp://example.org/ javascript:alert(1) me@example.org"}), "me").links.is_empty());
+    }
+
+    #[test]
+    fn literal_urls_open_in_the_browser_and_only_youtube_redirects_are_unwrapped() {
+        let url = "https://youtu.be/other";
+        let v = json!({"content":url, "commandRuns":[run(0, url.len(), json!({"watchEndpoint":{"videoId":"other"}}))]});
+        assert_eq!(rich(&v, "me").links, [(0..url.len(), Go::Web(url.into()))]);
+        let url = "https://example.org/redirect?q=here";
+        assert_eq!(go(&json!({"urlEndpoint":{"url":url}}), "here", "me"), Some(Go::Web(url.into())));
     }
 
     #[test]

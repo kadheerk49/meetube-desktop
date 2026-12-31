@@ -495,7 +495,7 @@ fn answer(ui: &mut Ui, md: &str) -> Option<f64> {
                 ui.painter().circle_filled(pos2(r.right() - 10.0, r.top() + 9.0), 2.0, g.text);
             }
             ui.vertical(|ui| {
-                if let (Some(Go::Seek(at)), _) = linked(ui, job, &s.text, &s.links, 14.0) {
+                if let (Some(Go::Seek(at)), _) = linked(ui, job, &s.text, &s.links) {
                     to = Some(at);
                 }
             });
